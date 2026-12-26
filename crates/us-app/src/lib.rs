@@ -1,6 +1,7 @@
 //! Urban Sprawl app: window, menus, camera and the playable town. The desktop binary is a thin
 //! wrapper over [`run`]; other platforms start the game through their own entry point.
 
+mod achievements;
 mod audio;
 mod cam;
 #[cfg(test)]

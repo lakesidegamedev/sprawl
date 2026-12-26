@@ -793,8 +793,11 @@ fn water_colour(kind: i32, world: vec3<f32>, px: f32, normal: vec3<f32>) -> vec3
     let fresnel = 0.055 + 0.945 * pow(1.0 - facing, 5.0);
     let half_ray = normalize(eye + g.sun.xyz);
     let spec = pow(max(0.0, dot(half_ray, normal)), mix(117.0, 54.0, g.shade.w));
-    let sparkle = spec * (0.27 + 0.55 * (1.0 - g.shade.w)) * lit(world, normal);
-    var result = mix(base, sky, fresnel) + vec3<f32>(1.0, 0.86, 0.65) * sparkle;
+    let t_glint = g.screen.w;
+    let glint_n = vnoise(world.xy * 0.55 + vec2<f32>(t_glint * 0.65, -t_glint * 0.42));
+    let glint = 0.78 + 0.48 * smoothstep(0.52, 0.92, glint_n) * (1.0 - smoothstep(0.6, 2.5, px));
+    let sparkle = spec * glint * (0.27 + 0.58 * (1.0 - g.shade.w)) * lit(world, normal);
+    var result = mix(base, sky, fresnel) + vec3<f32>(1.0, 0.88, 0.68) * sparkle;
     if (shore) {
         let t = g.screen.w;
         let fine = 1.0 - smoothstep(0.5, 2.0, px);
@@ -802,9 +805,9 @@ fn water_colour(kind: i32, world: vec3<f32>, px: f32, normal: vec3<f32>) -> vec3
         if (fine > 0.0) {
             foam = mix(foam, vnoise(world.xy * 0.43 + vec2<f32>(t * 0.22, -t * 0.14)), fine);
         }
-        let bank = select((1.0 - smoothstep(0.28, 1.4, water_depth)) * 0.35, 0.88, kind == 5);
-        result = mix(result, vec3<f32>(0.79, 0.89, 0.90),
-            bank * smoothstep(0.38, 0.72, foam) * (0.60 + 0.40 * fine));
+        let bank = select((1.0 - smoothstep(0.28, 1.4, water_depth)) * 0.38, 0.90, kind == 5);
+        let crest = smoothstep(0.36, 0.70, foam) * (0.62 + 0.38 * fine);
+        result = mix(result, vec3<f32>(0.83, 0.91, 0.93), bank * crest);
     }
     return min(result, vec3<f32>(1.2));
 }
@@ -2003,10 +2006,19 @@ fn fs_main(v: VOut) -> FOut {
             col_lin += sun_spec_col * spec * day_spec * 0.28;
         }
     }
+    if (!emissive && g.look.z < 0.5 && wet_road) {
+        let wet_fresnel = 0.04 + 0.42 * pow(1.0 - max(dot(n, view_dir), 0.0), 4.0);
+        let sky_ref = clamp(sky_radiance(reflect(-view_dir, n)), vec3<f32>(0.0), vec3<f32>(1.6));
+        col_lin += sky_ref * wet_fresnel * g.wx.y * 0.28;
+    }
     if (g.local_lights.z > 0.01 && g.look.z < 0.5 && !emissive) {
         let incoming = night_illumination(v.world, n);
         // True additive linear HDR illumination from streetlamps and headlights.
         col_lin += material_lin * incoming * 1.15;
+        if (wet_road) {
+            let wet_sheen = 0.14 + 0.55 * pow(1.0 - max(dot(n, view_dir), 0.0), 3.0);
+            col_lin += incoming * wet_sheen * g.wx.y * 0.38;
+        }
     }
     if (g.local_lights.z > 0.01 && g.look.z < 0.5 && !ground && n.z > 0.9 && v.world.z > 26.0
         && v.world.z - terrain_height(v.world.xy) > 34.0
@@ -2318,7 +2330,10 @@ fn cloud_volume(eye: vec3<f32>, dir: vec3<f32>, limit: f32, pixel: vec2<f32>, co
         let scatter = transmission * (1.0 - exp(-optical_depth));
         transmission -= scatter;
         if (g.lightning.z > 0.002) {
-            sunlight += scatter * flash_at(light_point) * 2.4;
+            // Thunderhead cores scatter lightning internally with optical-depth and height weighting.
+            let bolt_h = clamp((light_point.z - base) / thickness, 0.0, 1.0);
+            let core_boost = 0.65 + 1.45 * smoothstep(0.05, 0.72, smooth_density) * (1.0 - 0.35 * bolt_h);
+            sunlight += scatter * flash_at(light_point) * 2.85 * core_boost;
         }
         if (day > 0.0) {
             // Multi-octave Beer-Powder integration toward the sun for realistic bright crowns and dark bases.
@@ -2715,7 +2730,7 @@ fn sun_shafts(colour: vec3<f32>, p: vec2<i32>, depth: f32) -> vec3<f32> {
     // by day only (at night the light vector is the moon's), and only while the shadow pass
     // is drawing: under heavy cloud it stops and the map would be stale
     let daylight = 1.0 - smoothstep(0.02, 0.22, g.tone.w);
-    let strength = (0.16 + 0.84 * low) * smoothstep(0.03, 0.12, g.sun.z)
+    let strength = (0.16 + 0.84 * low) * smoothstep(0.015, 0.14, g.sun.z)
         * (1.0 - 0.75 * g.shade.w) * (1.0 + 1.6 * g.fog.w) * daylight * haze;
     if (strength < 0.02 || g.shade.x >= 0.985) {
         return colour;
@@ -2737,13 +2752,14 @@ fn sun_shafts(colour: vec3<f32>, p: vec2<i32>, depth: f32) -> vec3<f32> {
     let air = weight / 5.0;
     let sunlit = lit_air / max(weight, 0.001);
     let toward = max(0.0, dot(normalize(ray), g.sun.xyz));
-    let amount = (1.0 - exp(-reach * 0.0042 * air)) * strength * (0.40 + 1.2 * toward * toward);
-    let beam = mix(vec3<f32>(1.25, 1.05, 0.78), vec3<f32>(1.85, 0.68, 0.24), low);
+    let mie_lobe = clamp(hg_phase(toward, 0.58) * 1.45, 0.0, 2.2);
+    let amount = (1.0 - exp(-reach * 0.0042 * air)) * strength * (0.36 + 0.95 * toward * toward + 0.45 * mie_lobe);
+    let beam = mix(vec3<f32>(1.25, 1.06, 0.80), vec3<f32>(2.08, 0.74, 0.26), low);
     let dimmed = colour * (1.0 - 0.58 * amount * (1.0 - sunlit));
     // open, clear air glows only faintly: the light gathers where there is mist or where
     // something stands in the beam, so ordinary play is not veiled
     let presence = 0.22 + 0.78 * min(1.0, g.fog.w * 8.0 + (1.0 - sunlit) * 3.0);
-    return dimmed + beam * amount * sunlit * 0.28 * presence;
+    return dimmed + beam * amount * sunlit * 0.30 * presence;
 }
 
 // Physical Rayleigh + Mie sky dome in linear HDR, with sun disc, moon glow, stars, and high cirrus.

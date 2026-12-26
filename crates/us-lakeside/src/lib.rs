@@ -6,6 +6,7 @@
 
 #![allow(clippy::result_large_err)]
 
+mod achievements;
 mod handoff;
 mod signin;
 mod update;
@@ -13,6 +14,10 @@ mod update;
 #[cfg(test)]
 mod mock;
 
+pub use achievements::{
+    ACHIEVEMENTS_ENV, ACHIEVEMENTS_SCHEMA, AchievementEntry, AchievementSnapshot, EarnedStore,
+    export_snapshot_from_env, export_snapshot_to_path, format_utc_iso8601, now_utc_iso8601,
+};
 pub use handoff::{HandoffCode, redeem};
 pub use signin::{KeyringStore, MemoryStore, SignInResult, TokenStore};
 pub use update::{UpdateCheck, UpdateError, UpdateOffer, compare_versions, platform_key};

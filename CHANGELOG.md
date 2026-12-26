@@ -7,6 +7,8 @@
 - Major graphics expansion on desktop and iOS. The renderer now shades in linear HDR light with AgX filmic tone mapping, automatic exposure across dawn, noon, overcast storms, and night, and a 4-stage HDR bloom for sunlit glints, streetlamps, lit windows, aviation beacons, and lightning.
 - Upgraded volumetric clouds with richer 3D Perlin-Worley shapes, billowing multi-octave erosion, dual-lobe silver-lining scattering, multi-scatter Beer-Powder shading, high-altitude wispy cirrus clouds that catch sunset colour, and cloud shadows projected along the sun angle.
 - Physical Rayleigh and Mie sky scattering with HDR sun disc, golden-hour horizon glow, moon glow, clear-night stars, downtown horizon skyglow, softer rotated Poisson shadows, and GGX specular highlights on water, wet asphalt, glass, and vehicles.
+- Native Lakeside Launcher achievement tracking (`LAKESIDE_ACHIEVEMENTS_FILE`) covering all 10 town goals plus 4 city milestones (Healthy Treasury, Transit Pioneer, Beloved Mayor, Metropolis). Unlocks persist across sessions and export atomically in schema 1.
+- Atmosphere and lighting polish: localized internal thunderhead lightning glow inside volumetric clouds, golden-hour Mie-scattered crepuscular sun shafts, wet-asphalt Fresnel sky and night streetlamp sheen in rain, and animated shoreline foam/sun-glitter scintillation.
 - New Graphics settings for Volumetric clouds (Off, Standard, Volumetric, Ultra), HDR bloom, and Atmospheric lighting. iOS uses the Medium preset by default with full volumetric clouds, physical sky, HDR bloom, and AgX tone mapping tuned for mobile Metal GPUs, plus high-refresh ProMotion frame pacing support on iPhone.
 
 ### For developers
