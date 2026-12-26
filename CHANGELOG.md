@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.6.0 Preview 5 (2026-12-26)
+
 ### For players
 
 - **Procedural generation overhaul (`GEN_VERSION = 6`):** Plain town presets (`Grid`, `Winding`, `Sunbelt`, `Crossroads`, `LakeTown`) now feature domain-warped 3-octave rolling hills, gentle river-valley bluffs, and richer outer greenbelt and riverfront parks while keeping roads, collectors, and downtown centres rock-solid. Existing version 1–5 saves keep their exact original geometry.
