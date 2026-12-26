@@ -251,6 +251,7 @@ pub struct State {
     error: Option<String>,
     /// Lakeside launcher handoff, optional sign-in and update check. The game never needs it to play.
     lakeside: us_lakeside::Lakeside,
+    achievements: crate::achievements::AchievementTracker,
     /// Last account or update message, written by worker threads.
     account_note: Arc<Mutex<String>>,
     account_busy: Arc<AtomicBool>,
@@ -383,6 +384,7 @@ impl State {
             smoke,
             error: None,
             lakeside: us_lakeside::Lakeside::start(),
+            achievements: crate::achievements::AchievementTracker::start(),
             account_note: Arc::new(Mutex::new(String::new())),
             account_busy: Arc::new(AtomicBool::new(false)),
             mode: Mode::Standard,
@@ -638,6 +640,9 @@ impl State {
                 g.sim.step_day();
                 steps += 1;
             }
+            if steps > 0 {
+                self.achievements.sync(&g.sim, false);
+            }
         }
         let t0 = Instant::now();
         g.live.sync(&mut g.sim, 5.0);
@@ -813,6 +818,9 @@ impl State {
                 .with_city_planning(self.city_planning),
             name,
         ));
+        if let Some(g) = self.game.as_ref() {
+            self.achievements.sync(&g.sim, true);
+        }
         self.screen = Screen::Game;
     }
 
@@ -856,6 +864,7 @@ impl State {
             .count();
         g.speed = 1;
         g.sel = None;
+        self.achievements.sync(&g.sim, true);
         self.game = Some(g);
         self.screen = Screen::Game;
         self.settings_from_game = false;
