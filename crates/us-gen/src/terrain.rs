@@ -22,6 +22,8 @@ pub struct Terrain {
     shape: Shape,
     /// Extra relief of the red rock and coast styles.
     rock: RockCoast,
+    /// Multi-octave FBM + ridged hill relief enabled for GEN_VERSION >= 6.
+    fbm_seed: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -201,7 +203,13 @@ impl Terrain {
             waves,
             shape: Shape::Plain,
             rock: RockCoast::None,
+            fbm_seed: None,
         }
+    }
+
+    pub(crate) fn with_fbm(mut self, seed: u64) -> Terrain {
+        self.fbm_seed = Some(seed);
+        self
     }
 
     pub(crate) fn with_rock(mut self, rock: RockCoast) -> Terrain {
@@ -656,6 +664,12 @@ impl Terrain {
             mask *= smooth(r * 1.4, r * 2.6, d);
             base -= 14.0 * exp_neg((d / (r * 2.2)).powi(2));
         }
+        if let Some(seed) = self.fbm_seed {
+            let relief = fbm_terrain_relief(x, y, seed);
+            let outer = smooth(700.0, 1550.0, d_hall);
+            let bluff = 5.5 * exp_neg(((dy - 640.0) / 220.0).powi(2)) * outer;
+            return base + (hills + (relief + bluff) * outer) * mask;
+        }
         base + hills * mask
     }
 
@@ -758,6 +772,49 @@ pub(crate) fn fbm(seed: u64, x: f64, y: f64, oct: usize) -> f64 {
 
 fn exp_neg(v: f64) -> f64 {
     libm::exp(-v)
+}
+
+fn lattice_hash(ix: i64, iy: i64, seed: u64) -> f64 {
+    let mut h = seed
+        ^ (ix as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (iy as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    (h as f64) / (u64::MAX as f64) * 2.0 - 1.0
+}
+
+fn value_noise(x: f64, y: f64, seed: u64) -> f64 {
+    let ix = libm::floor(x) as i64;
+    let iy = libm::floor(y) as i64;
+    let fx = x - ix as f64;
+    let fy = y - iy as f64;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = lattice_hash(ix, iy, seed);
+    let b = lattice_hash(ix + 1, iy, seed);
+    let c = lattice_hash(ix, iy + 1, seed);
+    let d = lattice_hash(ix + 1, iy + 1, seed);
+    let ab = a + (b - a) * ux;
+    let cd = c + (d - c) * ux;
+    ab + (cd - ab) * uy
+}
+
+/// Deterministic domain-warped 3-octave FBM rolling hills for GEN_VERSION >= 6.
+fn fbm_terrain_relief(x: f64, y: f64, seed: u64) -> f64 {
+    let wx = x + 165.0 * value_noise(x / 1200.0 + 3.1, y / 1200.0 - 1.7, seed ^ 0x1111);
+    let wy = y + 165.0 * value_noise(x / 1200.0 - 2.3, y / 1200.0 + 4.9, seed ^ 0x2222);
+    let mut sum = 0.0;
+    let mut freq = 1.0 / 1500.0;
+    let mut amp = 14.0;
+    for oct in 0..3u64 {
+        let n = value_noise(wx * freq, wy * freq, seed ^ (0x41a7 * (oct + 1)));
+        let dome = (n * 0.5 + 0.5).powi(2) * 2.0 - 1.0;
+        sum += amp * (0.72 * n + 0.28 * dome);
+        freq *= 2.0;
+        amp *= 0.45;
+    }
+    sum
 }
 
 #[cfg(test)]

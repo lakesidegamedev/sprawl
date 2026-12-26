@@ -1855,3 +1855,56 @@ fn winding_collectors_curve_into_the_avenue_without_moving_their_connection() {
     );
     assert_eq!(new_far, old_far);
 }
+
+#[test]
+fn version_six_has_richer_relief_parks_and_legacy_v5_is_preserved() {
+    assert_eq!(us_gen::GEN_VERSION, 6);
+    let v5 = us_gen::generate_version(Preset::Winding, 17, 5);
+    let v6a = us_gen::generate(Preset::Winding, 17);
+    let v6b = us_gen::generate(Preset::Winding, 17);
+    assert_eq!(v6a.gen_version, 6);
+    assert_eq!(
+        v6a.fingerprint(),
+        v6b.fingerprint(),
+        "v6 must be deterministic"
+    );
+    assert_ne!(
+        v5.fingerprint(),
+        v6a.fingerprint(),
+        "v6 must meaningfully differ from v5"
+    );
+
+    // Verify FBM relief creates real elevation variation outside the flat hall pad.
+    let hf = v6a.terrain.heightfield(64);
+    let min_h = hf.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_h = hf.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_h - min_h > 35.0,
+        "expected substantial relief, got {min_h}..{max_h}"
+    );
+
+    // Verify multiple distinct river shapes across seeds.
+    let r1 = us_gen::generate(Preset::Grid, 11);
+    let r2 = us_gen::generate(Preset::Grid, 42);
+    assert_ne!(
+        r1.terrain.heightfield(32),
+        r2.terrain.heightfield(32),
+        "different seeds must produce distinct terrain relief"
+    );
+
+    // Verify parks/greenbelts appear across typical v6 towns.
+    let parks: usize = [3u64, 7, 17, 42]
+        .iter()
+        .map(|&s| {
+            us_gen::generate(Preset::Winding, s)
+                .additions
+                .iter()
+                .filter(|a| a.zone == us_gen::Zone::Park)
+                .count()
+        })
+        .sum();
+    assert!(
+        parks >= 4,
+        "expected v6 towns to include neighbourhood parks, got {parks}"
+    );
+}

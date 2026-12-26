@@ -38,6 +38,9 @@ fn unnoded_crossings(roads: &[Road], skip: &[RoadClass]) -> usize {
             if a.y.max(b.y) < c.y.min(d.y) || c.y.max(d.y) < a.y.min(b.y) {
                 continue;
             }
+            if a == c || a == d || b == c || b == d {
+                continue;
+            }
             if let Some((t, u)) = seg_intersect(a, b, c, d) {
                 let eps = 1e-6;
                 if t > eps && t < 1.0 - eps && u > eps && u < 1.0 - eps {

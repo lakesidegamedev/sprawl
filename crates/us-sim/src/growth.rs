@@ -19,9 +19,9 @@ pub fn max_level(k: LotKind) -> u8 {
 }
 
 /// Days a building must have stood at its level before it can change again.
-const SETTLE_DAYS: i32 = 240;
+const SETTLE_DAYS: i32 = 180;
 /// Monthly chance that a lot which qualifies starts an upgrade.
-const UPGRADE_CHANCE: f64 = 0.12;
+const UPGRADE_CHANCE: f64 = 0.15;
 const DECLINE_CHANCE: f64 = 0.06;
 
 impl Sim {

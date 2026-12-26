@@ -303,6 +303,7 @@ impl Game {
                         g.menu_open = true;
                     }
                     if g.placed {
+                        g.initiatives_button_ui(ui);
                         for i in (0..4).rev() {
                             if speed_button(ui, i, g.speed == i, vec2(38.0, 30.0)).clicked() {
                                 g.speed = i;

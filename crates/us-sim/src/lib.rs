@@ -20,7 +20,9 @@ mod density;
 mod districts;
 mod dynamic;
 mod econ;
+mod events;
 mod fires;
+pub use events::{ActiveEffect, Campaign, DilemmaChoice, DilemmaDef};
 mod goals;
 mod growth;
 mod ledger_view;
@@ -422,6 +424,8 @@ pub struct Sim {
     pub(crate) wx: climate::Climate,
     /// Goals and the count of blocked months (saved in the `GOAL` section).
     pub(crate) goal: goals::GoalState,
+    /// Mayor dilemmas, timed effects, and campaigns (saved in `EVNT`).
+    pub(crate) ev: events::EventState,
 }
 
 fn opening_queue() -> ByClass<f64> {
@@ -537,6 +541,7 @@ impl Sim {
             fx: Default::default(),
             wx: Default::default(),
             goal: Default::default(),
+            ev: Default::default(),
         };
         // reveal order: nearest to the hall first
         let mut ord: Vec<(i64, usize)> = (0..n_add)
@@ -784,6 +789,7 @@ impl Sim {
         self.tram_hash(&mut f);
         self.fire_hash(&mut f);
         self.goal_hash(&mut f);
+        self.events_hash(&mut f);
         f(self.runs.len() as u64);
         for r in &self.runs {
             f(r.class as u64);
@@ -939,6 +945,12 @@ impl Sim {
 
         // finish construction
         for i in 0..self.lots.len() {
+            let speed_bonus = self.event_build_speed_bonus();
+            if speed_bonus > 0
+                && let Phase::Building { end, .. } = &mut self.lots[i].phase
+            {
+                *end = (*end - speed_bonus).max(day);
+            }
             if let Phase::Building { end, .. } = self.lots[i].phase
                 && day >= end
             {
@@ -968,6 +980,7 @@ impl Sim {
         }
 
         self.step_weather();
+        self.step_events();
         self.step_fires();
         self.step_traffic();
         self.step_trams();
@@ -1026,7 +1039,10 @@ impl Sim {
         let built = self.built_count() as f64;
         let rate = 0.8 * PACE * growth_mult(tax) * (1.0 + (built / (700.0 * PACE)).min(1.5));
         // the mood of the market: all three classes together
-        let rate = rate * (0.6 + 0.8 * self.mean_demand()) * (1.0 + 0.6 * self.settlers());
+        let rate = rate
+            * (0.6 + 0.8 * self.mean_demand())
+            * (1.0 + 0.6 * self.settlers())
+            * self.event_growth_mult();
         // a power cut or a dry water supply stops the builders for the day
         if !self.shortage_today() {
             self.acc += rate;

@@ -37,6 +37,14 @@ pub(crate) fn sections(s: &Sim) -> Vec<([u8; 4], Vec<u8>)> {
         push(b"DIST", &|s, w| s.save_districts(w));
     }
     push(b"GOAL", &|s, w| s.save_goals(w));
+    if s.ev.pending.is_some()
+        || s.ev.dilemmas_resolved > 0
+        || s.ev.campaigns_run > 0
+        || !s.ev.effects.is_empty()
+        || s.ev.next_dilemma_day > 0
+    {
+        push(b"EVNT", &|s, w| s.save_events(w));
+    }
     push(b"TRAF", &|s, w| s.save_traffic_approaches(w));
     if s.rules.city_planning {
         push(b"PLAN", &|s, w| s.save_planning(w));
@@ -57,6 +65,7 @@ pub(crate) fn load_section(s: &mut Sim, tag: [u8; 4], bytes: &[u8]) -> Res<()> {
         b"DIST" => s.load_districts(r)?,
         b"FIRE" => s.load_fires(r)?,
         b"GOAL" => s.load_goals(r)?,
+        b"EVNT" => s.load_events(r)?,
         b"TRAF" => s.load_traffic_approaches(r)?,
         b"PLAN" => s.load_planning(r)?,
         _ => {

@@ -816,7 +816,9 @@ fn water_colour(kind: i32, world: vec3<f32>, px: f32, normal: vec3<f32>) -> vec3
 fn grass_soil(colour: vec3<f32>, world: vec3<f32>, normal: vec3<f32>, px: f32) -> vec3<f32> {
     let slope = 1.0 - clamp(normal.z, 0.0, 1.0);
     let hill = smoothstep(0.003, 0.12, slope);
-    let fields = vnoise(world.xy * vec2<f32>(0.010, 0.014) + vec2<f32>(2.0, 7.0));
+    let fields_lo = vnoise(world.xy * vec2<f32>(0.010, 0.014) + vec2<f32>(2.0, 7.0));
+    let fields_mid = vnoise(world.xy * 0.032 + vec2<f32>(11.3, 4.7));
+    let fields = fields_lo * 0.68 + fields_mid * 0.32;
     let detail = 1.0 - smoothstep(0.75, 4.0, px);
     var sward = 0.5;
     if (detail > 0.0) {
@@ -824,14 +826,15 @@ fn grass_soil(colour: vec3<f32>, world: vec3<f32>, normal: vec3<f32>, px: f32) -
         let band = world.xy * 0.052 + vec2<f32>(world.z * 0.24, world.z * 0.15);
         sward = mix(0.5, vnoise(band), detail);
     }
-    let hollow = mix(vec3<f32>(0.72, 0.92, 0.87), vec3<f32>(1.18, 1.04, 0.76),
-        smoothstep(0.19, 0.79, fields));
+    let hollow = mix(vec3<f32>(0.68, 0.95, 0.80), vec3<f32>(1.16, 1.05, 0.72),
+        smoothstep(0.18, 0.80, fields));
     let meadow = colour * mix(vec3<f32>(1.0), hollow, 0.68 + 0.32 * hill)
         * (0.89 + 0.24 * sward);
     let exposure = smoothstep(0.54, 0.86, fields * 0.56 + sward * 0.30 + hill * 0.35);
     let bare = exposure * (0.08 + 0.72 * hill) * (1.0 - g.wx.x);
-    let soil = mix(vec3<f32>(0.48, 0.37, 0.25), vec3<f32>(0.49, 0.47, 0.42),
-        smoothstep(0.06, 0.25, slope)) * (1.0 - g.wx.y * 0.32);
+    let rock_tone = mix(vec3<f32>(0.46, 0.35, 0.24), vec3<f32>(0.53, 0.50, 0.45),
+        smoothstep(0.05, 0.24, slope));
+    let soil = rock_tone * (0.90 + 0.20 * fields_mid) * (1.0 - g.wx.y * 0.32);
     return mix(meadow, soil, bare);
 }
 
@@ -946,10 +949,11 @@ fn room_roll(anchor: vec3<f32>) -> f32 {
 // The colour of a lit room: tungsten, warm white, cool white and now and then a screen's blue.
 fn window_colour(roll: f32) -> vec3<f32> {
     let r = fract(roll * 7.31 + 0.37);
-    var c = vec3<f32>(1.0, 0.70, 0.36);
-    c = mix(c, vec3<f32>(1.0, 0.86, 0.58), smoothstep(0.28, 0.40, r));
-    c = mix(c, vec3<f32>(0.90, 0.94, 1.0), smoothstep(0.72, 0.80, r));
-    c = mix(c, vec3<f32>(0.62, 0.78, 1.0), smoothstep(0.93, 0.97, r));
+    var c = vec3<f32>(1.0, 0.64, 0.28);
+    c = mix(c, vec3<f32>(1.0, 0.78, 0.48), smoothstep(0.22, 0.34, r));
+    c = mix(c, vec3<f32>(1.0, 0.89, 0.70), smoothstep(0.48, 0.60, r));
+    c = mix(c, vec3<f32>(0.88, 0.94, 1.0), smoothstep(0.74, 0.82, r));
+    c = mix(c, vec3<f32>(0.54, 0.76, 1.0), smoothstep(0.92, 0.96, r));
     return c;
 }
 
@@ -1117,11 +1121,12 @@ fn glass_look(base: vec3<f32>, pane: vec2<f32>, seed: f32, world: vec3<f32>, n: 
     // some panes have blinds drawn part of the way down
     let blind = step(0.72, seed) * (1.0 - smoothstep(0.45 + 0.4 * fract(seed * 7.3), 0.5 + 0.4 * fract(seed * 7.3), 1.0 - pane.y));
     let sharp = 1.0 - smoothstep(0.25, 0.9, px);
-    var col = mix(room, sky * (0.72 + 0.3 * seed), (0.30 + 0.45 * grazing) * smoothstep(0.15, 0.95, pane.y));
+    let floor_depth = 0.82 + 0.28 * fract(seed * 11.7);
+    var col = mix(room * floor_depth, sky * (0.78 + 0.34 * seed), (0.36 + 0.54 * grazing) * smoothstep(0.12, 0.94, pane.y));
     col = mix(col, vec3<f32>(0.86, 0.84, 0.78) * (0.55 + 0.35 * day), blind * 0.8 * sharp);
     let band = pane.x * 0.9 + pane.y - 0.55 - 0.5 * seed;
     let glare = (1.0 - smoothstep(0.0, 0.13, abs(band))) + 0.5 * (1.0 - smoothstep(0.0, 0.05, abs(band - 0.26)));
-    col += vec3<f32>(0.20, 0.23, 0.25) * 0.5 * glare * day * sharp * (0.5 + 0.5 * max(0.0, dot(n.xy, g.sun.xy)));
+    col += vec3<f32>(0.28, 0.31, 0.34) * 0.65 * glare * day * sharp * (0.45 + 0.55 * max(0.0, dot(n.xy, g.sun.xy)));
     // the head of the opening shades the top of the glass
     col *= 1.0 - 0.30 * smoothstep(0.84, 0.98, pane.y) * sharp;
     return mix(base * mix(vec3<f32>(0.62, 0.70, 0.80), vec3<f32>(0.70, 0.71, 0.72), neutral), col, 0.35 + 0.65 * sharp);
@@ -1777,7 +1782,10 @@ fn fs_main(v: VOut) -> FOut {
                     col = mix(col, vec3<f32>(0.79, 0.62, 0.66), spring * blossom * 0.76);
                 }
                 let foliage = vnoise(v.world.xy * 0.95 + v.world.z * 0.63);
-                col = col * (0.86 + foliage * 0.29);
+                let grove = vnoise(v.world.xy * 0.045 + vec2<f32>(3.7, 9.1));
+                let crown_lift = 0.90 + 0.20 * smoothstep(0.20, 0.85, n.z);
+                let tint_shift = mix(vec3<f32>(0.92, 1.04, 0.93), vec3<f32>(1.07, 1.01, 0.89), grove);
+                col = col * (0.84 + foliage * 0.30) * crown_lift * tint_shift;
                 if (haze_twigs) {
                     col = vec3<f32>(0.50, 0.44, 0.40) * (0.88 + 0.24 * foliage);
                 }
@@ -1869,8 +1877,8 @@ fn fs_main(v: VOut) -> FOut {
             if (cel && !ground) {
                 // brick courses, tile seams and streaks are noise up close on a lit face and
                 // shimmer far away: less contrast in the sun, none at a distance
-                let calm = (1.0 - smoothstep(0.10, 0.36, g.screen.z * v.dist))
-                    * (1.0 - 0.45 * smoothstep(0.2, 0.7, l));
+                let calm = (1.0 - smoothstep(0.18, 0.56, g.screen.z * v.dist))
+                    * (1.0 - 0.24 * smoothstep(0.3, 0.85, l));
                 col = mix(plain, col, calm);
             }
         } else {
@@ -1921,9 +1929,9 @@ fn fs_main(v: VOut) -> FOut {
         } else {
             // a continuous tone by how the face meets the sun: roofs and sunlit walls bright,
             // walls turned away settle into a deep shade that the sky fill then colours
-            let facing = smoothstep(-0.12, 0.62, l);
+            let facing = smoothstep(-0.18, 0.68, l);
             let up = smoothstep(0.55, 0.95, n.z);
-            k = mix(0.60, 0.97, facing) + 0.05 * up;
+            k = mix(0.54, 1.00, facing) + 0.06 * up;
         }
     }
     if (cel && wkind == 0 && g.look.z < 0.5) {
@@ -1951,12 +1959,14 @@ fn fs_main(v: VOut) -> FOut {
         // shade is filled by cool Rayleigh sky hemisphere light instead of flat darkening.
         let sh = clamp((0.97 - k) * 2.6, 0.0, 1.0);
         let low_sun = 1.0 - smoothstep(0.10, 0.60, g.sun.z);
-        let warm = mix(vec3<f32>(1.08, 1.01, 0.91), vec3<f32>(1.28, 0.94, 0.62), low_sun);
-        let cool = mix(vec3<f32>(0.76, 0.90, 1.24), vec3<f32>(0.68, 0.82, 1.32), low_sun);
+        let warm = mix(vec3<f32>(1.10, 1.01, 0.89), vec3<f32>(1.32, 0.93, 0.58), low_sun);
+        let cool = mix(vec3<f32>(0.72, 0.89, 1.28), vec3<f32>(0.64, 0.80, 1.36), low_sun);
         let clear = 1.0 - g.shade.w;
         let dusk = clamp(g.look.w * 1.25, 0.0, 1.0);
         let cool_night = mix(cool, vec3<f32>(0.90, 0.98, 1.12), 0.72 * dusk);
         col_lin = col_lin * mix(vec3<f32>(1.0), mix(warm, cool_night, sh), clear);
+        let rim = pow(1.0 - max(0.0, dot(view_dir, n)), 3.0) * smoothstep(0.15, 0.90, n.z + 0.35);
+        col_lin += vec3<f32>(0.10, 0.14, 0.22) * rim * 0.22 * clear * (1.0 - dusk) * (0.4 + 0.6 * sunlit);
     }
     if (!emissive) {
         let sun_visibility = cloud_sunlight(v.world);
@@ -2848,8 +2858,8 @@ fn fs_edge(e: EOut) -> @location(0) vec4<f32> {
             // and fades as a pixel covers more world, so far buildings do not turn into ink.
             let face = textureLoad(colour_tex, p, s).rgb;
             let flat_ink = mix(srgb_to_linear(g.ink.rgb), face, 0.14);
-            let own = face * vec3<f32>(0.22, 0.25, 0.32);
-            let strength = 1.0 - 0.8 * smoothstep(0.35, 1.45, px);
+            let own = face * vec3<f32>(0.26, 0.29, 0.36);
+            let strength = 1.0 - 0.85 * smoothstep(0.28, 1.25, px);
             acc = acc + mix(face, mix(flat_ink, own, g.lightning.w), strength);
         } else {
             acc = acc + textureLoad(colour_tex, p, s).rgb * ao;

@@ -193,6 +193,7 @@ fn format_4_saves_open_with_every_feature_at_its_defaults() {
     s.fx = Default::default();
     // and the weather starts from its defaults
     s.wx = Default::default();
+    s.ev = Default::default();
     assert_eq!(l.fingerprint(), s.fingerprint());
     for _ in 0..100 {
         s.step_day();
@@ -212,6 +213,7 @@ fn preview_7_saves_open_on_their_old_town() {
     s.rivals = crate::rivals::Rivals::new(s.seed);
     s.fx = Default::default();
     s.wx = Default::default();
+    s.ev = Default::default();
     assert_eq!(u16::from_le_bytes([old[4], old[5]]), 3);
     let mut loaded = Sim::load(&old).expect("a format 3 save opens");
     s.goal = loaded.goal.clone();

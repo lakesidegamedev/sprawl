@@ -300,7 +300,13 @@ impl Sim {
         self.dist.last_cost = ord_cost;
         // storm repairs, flood repairs and plowing, collected over the month
         let wx_cost = self.take_weather_costs();
-        let (income, expense) = (lg.income_total(), lg.expense_total() + ord_cost + wx_cost);
+        let income_raw = lg.income_total();
+        let income = if self.ev.effects.is_empty() {
+            income_raw
+        } else {
+            (income_raw as f64 * self.event_income_mult()).round() as i64
+        };
+        let expense = lg.expense_total() + ord_cost + wx_cost;
         let grants = self.take_goal_grants();
         if !self.rules.unlimited_money {
             self.treasury += income - expense + grants;
