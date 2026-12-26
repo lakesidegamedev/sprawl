@@ -143,7 +143,7 @@ impl Preset {
 /// adds roundabouts, highway ramps, through collectors, fewer dead ends and grid streets that
 /// bend with the ground. Version 4 grades the waterfront road into steep headlands.
 /// Version 5 rounds short hooks where a collector joins a nearly parallel arterial.
-pub const GEN_VERSION: u32 = 5;
+pub const GEN_VERSION: u32 = 6;
 
 /// Knobs of the generator. `generate` uses the tuned values of each preset; the realism tuner
 /// searches over these.

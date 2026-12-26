@@ -4,6 +4,10 @@
 
 ### For players
 
+- **Procedural generation overhaul (`GEN_VERSION = 6`):** Plain town presets (`Grid`, `Winding`, `Sunbelt`, `Crossroads`, `LakeTown`) now feature domain-warped 3-octave rolling hills, gentle river-valley bluffs, and richer outer greenbelt and riverfront parks while keeping roads, collectors, and downtown centres rock-solid. Existing version 1–5 saves keep their exact original geometry.
+- **Mayor's Desk & gameplay pacing:** Added 18 context-aware mayor dilemmas with meaningful treasury/approval/growth trade-offs, 4 active city initiatives (Festival, Infrastructure Sprint, Growth Drive, Beautification) with timed modifiers and cooldowns, snappier building evolution pacing, and 2 new Lakeside Launcher achievements (`Hard Choices` and `Civic Champion`).
+- **Graphics overhaul (desktop and iOS Metal):** Sculpted directional lighting with deeper sunlit/shaded massing and subtle grazing Fresnel sky-rim highlights, crisper mid-range masonry/brick/roof textures, stronger architectural glass reflections with interior floor depth and richer 5-stop night window diversity, 2-octave lush meadow and rock terrain variation, organic grove/canopy foliage shading preserving all four seasons, and cleaner distance-attenuated ink silhouettes.
+
 - Major graphics expansion on desktop and iOS. The renderer now shades in linear HDR light with AgX filmic tone mapping, automatic exposure across dawn, noon, overcast storms, and night, and a 4-stage HDR bloom for sunlit glints, streetlamps, lit windows, aviation beacons, and lightning.
 - Upgraded volumetric clouds with richer 3D Perlin-Worley shapes, billowing multi-octave erosion, dual-lobe silver-lining scattering, multi-scatter Beer-Powder shading, high-altitude wispy cirrus clouds that catch sunset colour, and cloud shadows projected along the sun angle.
 - Physical Rayleigh and Mie sky scattering with HDR sun disc, golden-hour horizon glow, moon glow, clear-night stars, downtown horizon skyglow, softer rotated Poisson shadows, and GGX specular highlights on water, wet asphalt, glass, and vehicles.
@@ -12,6 +16,10 @@
 - New Graphics settings for Volumetric clouds (Off, Standard, Volumetric, Ultra), HDR bloom, and Atmospheric lighting. iOS uses the Medium preset by default with full volumetric clouds, physical sky, HDR bloom, and AgX tone mapping tuned for mobile Metal GPUs, plus high-refresh ProMotion frame pacing support on iPhone.
 
 ### For developers
+
+- `crates/us-gen`: bumped `GEN_VERSION` to `6`; added deterministic `Terrain::with_fbm` + `fbm_terrain_relief` (attached after road layout and before `lots::make_lots` so road geometry stays exact and all lots honor the `0.15` slope limit) and isolated `Rng` outer greenbelt parks (`v6_extra_park`).
+- `crates/us-sim` & `crates/us-app`: added `events.rs` (18 `DilemmaDef`s, 4 `Campaign`s, `ActiveEffect`, `b"EVNT"` save section in `save_ext.rs`, deterministic `events_hash`), tuned `growth.rs` (`SETTLE_DAYS = 180`, `UPGRADE_CHANCE = 0.15`), wired `game/events.rs` (`dilemma_modal_ui`, `initiatives_window_ui`, `initiatives_button_ui`), and added `first-dilemma`/`city-festival` in `achievements.rs`.
+- `crates/us-render/src/shader.wgsl`: upgraded `grass_soil`, `window_colour`, `glass_look`, grove/crown foliage shading, `calm` mid-range texture preservation, `facing` contrast + Fresnel sky-rim lighting, and distance-attenuated ink resolve with zero extra texture samples.
 
 - `us-render::cloud_noise` upgraded to a deterministic, tileable 64x64x64 `Rgba8Unorm` 3D volume (Perlin-Worley base shape + 3 Worley erosion octaves) with unit tests verifying size, variance, and periodicity.
 - `us-render::renderer` adds `Style::cloud_quality`, `Style::bloom`, `Style::atmospheric_lighting`, `Globals::hdr_clouds`, a 4-level `Rgba16Float` dual-Kawase bloom pyramid with firefly clamping and a zero-bloom fallback binding, linear clear colours, and an optional AgX EDR path for `Rgba16Float` targets while preserving sRGB swapchain compatibility for `egui`.

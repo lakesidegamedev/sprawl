@@ -363,7 +363,8 @@ impl Sim {
             + self.stadium_approval()
             + ord_services
             + self.weather_approval()
-            + self.blocked_approval();
+            + self.blocked_approval()
+            + self.event_approval_bonus();
         let mut weakest = 0;
         for k in 1..5 {
             if means[k] < means[weakest] {

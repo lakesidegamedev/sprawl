@@ -20,6 +20,7 @@ use winit::keyboard::KeyCode;
 mod charts;
 mod chrome;
 mod districts;
+mod events;
 mod goals;
 mod growth_banner;
 mod junctions;
@@ -138,6 +139,7 @@ struct Game {
     /// Election day already shown, and the result being shown now.
     election_seen: i32,
     election: Option<us_sim::ElectionResult>,
+    events_ui: events::EventsUi,
     /// The phone layout was on at the last frame.
     compact: bool,
     compact_init: bool,
@@ -630,7 +632,12 @@ impl State {
                 }
             }
         }
-        if g.placed && g.speed > 0 && !g.menu_open && g.election.is_none() && !g.sim.is_game_over()
+        if g.placed
+            && g.speed > 0
+            && !g.menu_open
+            && g.election.is_none()
+            && (g.sim.pending_dilemma().is_none() || g.events_ui.dilemma_hidden)
+            && !g.sim.is_game_over()
         {
             g.day_acc = (g.day_acc + f64::from(dt) * SPEEDS[g.speed] / DAY_SECONDS).min(16.0);
             let frame_start = Instant::now();
@@ -2120,6 +2127,9 @@ impl State {
         let mut over_nav: Option<Nav> = None;
         if g.election.is_some() {
             g.election_ui(ctx);
+        } else if g.placed && !g.menu_open && !g.sim.is_game_over() {
+            g.dilemma_modal_ui(ctx);
+            g.initiatives_window_ui(ctx);
         } else if g.sim.is_game_over() {
             over_nav = g.game_over_ui(ctx);
         }
@@ -2312,6 +2322,7 @@ impl Game {
             menu_note: String::new(),
             election_seen,
             election: None,
+            events_ui: events::EventsUi::default(),
             compact: false,
             compact_init: false,
             ui_ppp: 1.0,

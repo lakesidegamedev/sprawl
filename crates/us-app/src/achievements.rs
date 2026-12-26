@@ -72,7 +72,7 @@ const GOAL_DEFS: [Def; 10] = [
     },
 ];
 
-const EXTRA_DEFS: [Def; 4] = [
+const EXTRA_DEFS: [Def; 6] = [
     Def {
         id: "treasury-surplus",
         name: "Healthy Treasury",
@@ -92,6 +92,16 @@ const EXTRA_DEFS: [Def; 4] = [
         id: "metropolis-25k",
         name: "Metropolis",
         description: "Grow a city to 25,000 residents.",
+    },
+    Def {
+        id: "first-dilemma",
+        name: "Hard Choices",
+        description: "Resolve your first city hall dilemma.",
+    },
+    Def {
+        id: "city-festival",
+        name: "Civic Champion",
+        description: "Launch a city-wide mayor's initiative.",
     },
 ];
 
@@ -117,6 +127,12 @@ fn eval_mask(sim: &Sim) -> u32 {
     }
     if sim.population() >= 25_000 {
         mask |= 1 << 13;
+    }
+    if sim.dilemmas_resolved() > 0 {
+        mask |= 1 << 14;
+    }
+    if sim.campaigns_run() > 0 {
+        mask |= 1 << 15;
     }
     mask
 }

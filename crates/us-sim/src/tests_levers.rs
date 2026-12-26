@@ -160,7 +160,30 @@ fn land_value_rises_with_a_park_and_a_school() {
     let t = town();
     let mut with = sim_after(&t, 600);
     let mut without = sim_after(&t, 600);
-    let (_, p) = free_spot(&mut with, CivicKind::School).expect("a spot for a school");
+    let school_cov = without.lot_values(MapKind::Coverage(Service::Schools));
+    let mut picked = None;
+    for r in (120..900).step_by(30) {
+        for a in 0..24 {
+            let ang = a as f64 * std::f64::consts::TAU / 24.0;
+            let cand = pt(
+                with.hall.x + r as f64 * libm::cos(ang),
+                with.hall.y + r as f64 * libm::sin(ang),
+            );
+            let clear = !without.lots().iter().enumerate().any(|(i, l)| {
+                l.pos.dist(cand) < 420.0
+                    && matches!(l.phase, Phase::Built { .. })
+                    && school_cov.get(i).copied().unwrap_or(0.0) >= 0.02
+            });
+            if clear && let Ok(i) = with.place_civic(CivicKind::School, cand) {
+                picked = Some((i, cand));
+                break;
+            }
+        }
+        if picked.is_some() {
+            break;
+        }
+    }
+    let (_, p) = picked.expect("an unserved spot for a school");
     let (_, q) = free_spot(&mut with, CivicKind::Park).expect("a spot for a park");
     for _ in 0..150 {
         with.step_day();

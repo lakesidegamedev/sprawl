@@ -429,6 +429,18 @@ pub fn generate(preset: Preset, seed: u64, st: &Settings) -> Town {
     if style == Preset::Mesa {
         lot_keepout.extend(extra.zones.iter().cloned());
     }
+    if st.version >= 6
+        && matches!(
+            style,
+            Preset::Grid
+                | Preset::Winding
+                | Preset::Sunbelt
+                | Preset::Crossroads
+                | Preset::LakeTown
+        )
+    {
+        terrain = terrain.with_fbm(seed ^ 0xfb60);
+    }
     let (lots, stations, centres) = lots::make_lots(
         &drafts,
         &culs,
@@ -953,7 +965,21 @@ pub fn build(
                 .map(|l| junctions::bend_with_ground(l, p, terrain))
                 .collect();
         }
-        if zone != Zone::Park && rng.f64() < 0.05 && d > 600.0 && !on_flat {
+        let v6_extra_park = st.version >= 6
+            && matches!(zone, Zone::Outer)
+            && !matches!(
+                extra.style,
+                Some(Preset::Valley | Preset::Coast | Preset::Mesa | Preset::LakeTown)
+            )
+            && d > 1100.0
+            && !on_flat
+            && lake.is_none_or(|l| dist_pt_ring(c, &l.ring(0.0)) > 240.0)
+            && {
+                let mut prng = Rng::new(seed ^ 0x9a4c, ai as u64 + 17);
+                let near_river = (c.y - river.y(c.x.clamp(0.0, S))).abs() < 260.0;
+                prng.f64() < if near_river { 0.22 } else { 0.10 }
+            };
+        if zone != Zone::Park && ((rng.f64() < 0.05 && d > 600.0 && !on_flat) || v6_extra_park) {
             zone = Zone::Park;
             pattern = Pattern::Park;
             is_pod = false;
