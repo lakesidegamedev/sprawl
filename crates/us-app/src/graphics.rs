@@ -108,11 +108,52 @@ impl ShadowQuality {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloudQuality {
+    Off,
+    Standard,
+    Volumetric,
+    Ultra,
+}
+
+impl CloudQuality {
+    pub const ALL: [CloudQuality; 4] = [
+        CloudQuality::Off,
+        CloudQuality::Standard,
+        CloudQuality::Volumetric,
+        CloudQuality::Ultra,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CloudQuality::Off => "Off",
+            CloudQuality::Standard => "Standard",
+            CloudQuality::Volumetric => "Volumetric",
+            CloudQuality::Ultra => "Ultra",
+        }
+    }
+
+    pub fn level(self) -> u8 {
+        match self {
+            CloudQuality::Off => 0,
+            CloudQuality::Standard => 1,
+            CloudQuality::Volumetric => 2,
+            CloudQuality::Ultra => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Graphics {
     pub quality: Quality,
     pub resolution: Resolution,
     pub shadows: ShadowQuality,
+    /// Volumetric cloud rendering tier (Off, Standard, Volumetric, Ultra).
+    pub clouds: CloudQuality,
+    /// Multi-mip dual-Kawase HDR bloom for glints, lamps, windows, and lightning.
+    pub bloom: bool,
+    /// Physical Rayleigh/Mie sky scattering, high cirrus wisps, sun shafts, and bounce light.
+    pub atmospheric_lighting: bool,
     /// Darkening in creases and at the foot of walls.
     pub ambient_shading: bool,
     /// Finer atmosphere, smoother edges and detailed surface lighting.
@@ -138,6 +179,9 @@ impl Graphics {
             quality: q,
             resolution: Resolution::Auto,
             shadows: ShadowQuality::High,
+            clouds: CloudQuality::Volumetric,
+            bloom: true,
+            atmospheric_lighting: true,
             ambient_shading: true,
             detailed_surfaces: false,
             reduced_far_detail: true,
@@ -148,6 +192,9 @@ impl Graphics {
         match q {
             Quality::Low => Graphics {
                 shadows: ShadowQuality::Low,
+                clouds: CloudQuality::Standard,
+                bloom: false,
+                atmospheric_lighting: false,
                 ambient_shading: false,
                 bold_outlines: false,
                 ..base
@@ -160,6 +207,7 @@ impl Graphics {
             Quality::High | Quality::Custom => base,
             Quality::Ultra => Graphics {
                 resolution: Resolution::P100,
+                clouds: CloudQuality::Ultra,
                 detailed_surfaces: true,
                 reduced_far_detail: false,
                 ..base
@@ -208,17 +256,30 @@ impl Graphics {
         };
         style.high_detail = self.detailed_surfaces;
         style.contact_shade = (self.ambient_shading && !pressure) || self.detailed_surfaces;
+        style.cloud_quality = if pressure {
+            self.clouds.level().min(1)
+        } else {
+            self.clouds.level()
+        };
+        style.bloom = self.bloom;
+        style.atmospheric_lighting = self.atmospheric_lighting;
         style.lod = self.reduced_far_detail;
         style.ink_width = if self.bold_outlines { 2 } else { 1 };
         style.tilt_shift = self.tilt_shift;
         style.vsync = self.vsync;
     }
 
-    fn key_values(&self) -> [(&'static str, String); 9] {
+    fn key_values(&self) -> [(&'static str, String); 12] {
         [
             ("quality", self.quality.name().to_lowercase()),
             ("resolution", self.resolution.name().to_string()),
             ("shadows", self.shadows.name().to_lowercase()),
+            ("clouds", self.clouds.name().to_lowercase()),
+            ("bloom", self.bloom.to_string()),
+            (
+                "atmospheric_lighting",
+                self.atmospheric_lighting.to_string(),
+            ),
             ("ambient_shading", self.ambient_shading.to_string()),
             ("detailed_surfaces", self.detailed_surfaces.to_string()),
             ("reduced_far_detail", self.reduced_far_detail.to_string()),
@@ -247,6 +308,18 @@ impl Graphics {
                 {
                     self.shadows = s;
                 }
+            }
+            "clouds" => {
+                if let Some(c) = CloudQuality::ALL
+                    .into_iter()
+                    .find(|c| c.name().eq_ignore_ascii_case(value))
+                {
+                    self.clouds = c;
+                }
+            }
+            "bloom" => self.bloom = flag().unwrap_or(self.bloom),
+            "atmospheric_lighting" => {
+                self.atmospheric_lighting = flag().unwrap_or(self.atmospheric_lighting)
             }
             "ambient_shading" => self.ambient_shading = flag().unwrap_or(self.ambient_shading),
             "detailed_surfaces" => {
@@ -336,13 +409,21 @@ mod tests {
     fn presets_set_every_control() {
         let low = Graphics::preset(Quality::Low);
         assert_eq!(low.shadows.map_size(), 1024);
+        assert_eq!(low.clouds, CloudQuality::Standard);
+        assert!(!low.bloom && !low.atmospheric_lighting);
         assert!(!low.ambient_shading && !low.bold_outlines);
+        let medium = Graphics::preset(Quality::Medium);
+        assert_eq!(medium.clouds, CloudQuality::Volumetric);
+        assert!(medium.bloom && medium.atmospheric_lighting);
         let ultra = Graphics::preset(Quality::Ultra);
         assert_eq!(ultra.resolution.fixed_scale(), Some(1.0));
         assert_eq!(ultra.shadows.map_size(), 4096);
+        assert_eq!(ultra.clouds, CloudQuality::Ultra);
         assert!(ultra.detailed_surfaces && !ultra.reduced_far_detail);
         let high = Graphics::preset(Quality::High);
         assert_eq!(high.resolution, Resolution::Auto);
+        assert_eq!(high.clouds, CloudQuality::Volumetric);
+        assert!(high.bloom && high.atmospheric_lighting);
         assert!(high.reduced_far_detail && high.ambient_shading && !high.detailed_surfaces);
     }
 
@@ -375,9 +456,12 @@ mod tests {
         let g = Graphics::preset(Quality::High);
         g.apply_to(&mut style, false);
         assert_eq!(style.shadow_size, 4096);
+        assert_eq!(style.cloud_quality, 2);
+        assert!(style.bloom && style.atmospheric_lighting);
         assert!(style.contact_shade && style.lod);
         g.apply_to(&mut style, true);
         assert_eq!(style.shadow_size, 2048);
+        assert_eq!(style.cloud_quality, 1);
         assert!(!style.contact_shade);
         // a fixed resolution never drops shadows behind the player's back
         let fixed = Graphics {
@@ -386,6 +470,7 @@ mod tests {
         };
         fixed.apply_to(&mut style, true);
         assert_eq!(style.shadow_size, 4096);
+        assert_eq!(style.cloud_quality, 2);
     }
 
     #[test]
