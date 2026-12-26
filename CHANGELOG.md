@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### For players
+
+- Major graphics expansion on desktop and iOS. The renderer now shades in linear HDR light with AgX filmic tone mapping, automatic exposure across dawn, noon, overcast storms, and night, and a 4-stage HDR bloom for sunlit glints, streetlamps, lit windows, aviation beacons, and lightning.
+- Upgraded volumetric clouds with richer 3D Perlin-Worley shapes, billowing multi-octave erosion, dual-lobe silver-lining scattering, multi-scatter Beer-Powder shading, high-altitude wispy cirrus clouds that catch sunset colour, and cloud shadows projected along the sun angle.
+- Physical Rayleigh and Mie sky scattering with HDR sun disc, golden-hour horizon glow, moon glow, clear-night stars, downtown horizon skyglow, softer rotated Poisson shadows, and GGX specular highlights on water, wet asphalt, glass, and vehicles.
+- New Graphics settings for Volumetric clouds (Off, Standard, Volumetric, Ultra), HDR bloom, and Atmospheric lighting. iOS uses the Medium preset by default with full volumetric clouds, physical sky, HDR bloom, and AgX tone mapping tuned for mobile Metal GPUs, plus high-refresh ProMotion frame pacing support on iPhone.
+
+### For developers
+
+- `us-render::cloud_noise` upgraded to a deterministic, tileable 64x64x64 `Rgba8Unorm` 3D volume (Perlin-Worley base shape + 3 Worley erosion octaves) with unit tests verifying size, variance, and periodicity.
+- `us-render::renderer` adds `Style::cloud_quality`, `Style::bloom`, `Style::atmospheric_lighting`, `Globals::hdr_clouds`, a 4-level `Rgba16Float` dual-Kawase bloom pyramid with firefly clamping and a zero-bloom fallback binding, linear clear colours, and an optional AgX EDR path for `Rgba16Float` targets while preserving sRGB swapchain compatibility for `egui`.
+- `us-render::shader.wgsl` converts scene shading, reflections, precipitation, fog, sun shafts, and ink compositing to linear HDR space (leaving flat analysis map views unchanged), adds `agx_tonemap`, `agx_hdr_edr`, `ggx_specular`, `hg_phase`, `ign`, `cloud_cirrus`, and `starfield`, and upgrades `lit()` to rotated Poisson-disk PCF.
+- `us-app` adds `CloudQuality`, `bloom`, and `atmospheric_lighting` to `Graphics` with backward-compatible persistence in `graphics-prefs.txt`, adaptive pressure scaling for clouds, and `CADisableMinimumFrameDurationOnPhone` in `packaging/ios/project.yml`.
+
 ## 1.6.0 Preview 4 (2026-11-22)
 
 <!-- Release coverage: 2a7e116..(Preview 4 merge). Covers #76, #77 and the Preview 4 release pull request. -->

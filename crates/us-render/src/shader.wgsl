@@ -22,8 +22,97 @@ struct Globals {
     lightning: vec4<f32>,     // strike position and intensity, w ink softness
     temporal: vec4<f32>,     // history weight, bloom intensity, exposure, tone mapping
     seasons: vec4<f32>,      // x 1 when a calendar is running, so season 0 is a real winter, y 1 for the wide occlusion band, z 1 for all occlusion (picture switches)
+    hdr_clouds: vec4<f32>,   // x cloud quality (0..3), y bloom strength, z HDR/EDR output flag, w atmospheric lighting on
     rock: array<vec4<f32>, 8>, // rows 0 to 3 strata colours, 4 talus, 5 (snow line, tree line, band height, on), 6 (snow rgb, winter drop)
 };
+
+// ---- HDR colour space, phase functions, microfacet specular & AgX ----
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow(max((c + 0.055) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let lo = x * 12.92;
+    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
+fn ign(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn hg_phase(cos_theta: f32, ecc: f32) -> f32 {
+    let g2 = ecc * ecc;
+    let denom = max(0.001, 1.0 + g2 - 2.0 * ecc * cos_theta);
+    return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
+}
+
+fn ggx_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32, f0: f32) -> f32 {
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 0.0);
+    if (ndl <= 0.001 || ndv <= 0.001) {
+        return 0.0;
+    }
+    let h = normalize(v + l);
+    let ndh = max(dot(n, h), 0.0);
+    let vdh = max(dot(v, h), 0.0);
+    let a = max(rough * rough, 0.002);
+    let a2 = a * a;
+    let d_denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / max(0.0001, 3.14159265 * d_denom * d_denom);
+    let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    let g1 = ndl / (ndl * (1.0 - k) + k);
+    let g2 = ndv / (ndv * (1.0 - k) + k);
+    let f = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+    return min(8.0, d * g1 * g2 * f / max(0.001, 4.0 * ndl * ndv));
+}
+
+// AgX filmic tone mapping (inset -> log2 -> 6th-order sigmoid -> outset + gentle look punch).
+fn agx_contrast(x: vec3<f32>) -> vec3<f32> {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+
+fn agx_tonemap(color: vec3<f32>) -> vec3<f32> {
+    let inset = mat3x3<f32>(
+        vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+        vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+        vec3<f32>(0.07922375, 0.07916613, 0.87914297),
+    );
+    let outset = mat3x3<f32>(
+        vec3<f32>(1.19687900, -0.05289685, -0.05297163),
+        vec3<f32>(-0.09802088, 1.15190313, -0.09804345),
+        vec3<f32>(-0.09902974, -0.09896118, 1.15107368),
+    );
+    // Exact Blender AgX log2 encoding range so middle grey (0.18) stays properly exposed.
+    let min_ev = -12.47393;
+    let max_ev = 4.026069;
+    var c = inset * max(color, vec3<f32>(0.0));
+    c = clamp(log2(max(c, vec3<f32>(1e-6))), vec3<f32>(min_ev), vec3<f32>(max_ev));
+    c = (c - min_ev) / (max_ev - min_ev);
+    c = agx_contrast(c);
+    c = max(outset * c, vec3<f32>(0.0));
+    // Convert AgX display-encoded curve back to linear, apply gentle punch, clamp to SDR linear.
+    c = pow(c, vec3<f32>(2.2));
+    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    c = max(vec3<f32>(0.0), mix(vec3<f32>(luma), c, 1.18));
+    return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Extended dynamic range mapping for linear Rgba16Float HDR displays (preserves headroom to ~2.5x white).
+fn agx_hdr_edr(color: vec3<f32>) -> vec3<f32> {
+    let x = max(color, vec3<f32>(0.0));
+    let peak = max(x.r, max(x.g, x.b));
+    let ceiling = 2.5;
+    let shoulder = max(0.0, peak - 1.0);
+    let mapped = min(peak, 1.0) + (ceiling - 1.0) * (shoulder / (shoulder + (ceiling - 1.0)));
+    return x * (mapped / max(peak, 0.0001));
+}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
@@ -188,32 +277,42 @@ fn lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
     if (boundary <= 0.0 || c.z < 0.0 || c.z > 1.0) {
         return 1.0;
     }
-    // A soft edge: each tap is already a filtered comparison, and the ring widens the
-    // penumbra to about three texels so shadow edges stop stepping along the texel grid.
-    let texel = 1.0 / f32(textureDimensions(shadow_tex).x);
+    // Rotated Poisson-disk PCF eliminates texel stair-stepping across roofs and slopes.
+    let shadow_dim = textureDimensions(shadow_tex).x;
+    let texel = 1.0 / f32(shadow_dim);
     let depth = c.z - g.shade.y;
     let coverage = smoothstep(0.0, 6.0 * texel, boundary);
     let centre = textureSampleCompareLevel(shadow_tex, shadow_cmp, uv, depth);
-    if (g.resolve.w < 0.5 && g.local_lights.w < 0.5) {
-        // the light preset (phones by default) keeps the single filtered comparison
+    if (shadow_dim <= 1024u || (g.resolve.w < 0.5 && g.local_lights.w < 0.5)) {
         return mix(1.0, centre, coverage);
     }
+    let angle = ign(world.xy * 13.7 + world.z * 7.3) * 6.2831853;
+    let cs = cos(angle);
+    let sn = sin(angle);
+    let rot = mat2x2<f32>(vec2<f32>(cs, sn), vec2<f32>(-sn, cs));
+    let taps = array<vec2<f32>, 8>(
+        vec2<f32>(-0.707, 0.707),
+        vec2<f32>(0.707, 0.707),
+        vec2<f32>(-0.707, -0.707),
+        vec2<f32>(0.707, -0.707),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+        vec2<f32>(-1.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+    );
     var sum = centre * 2.0;
-    let r = texel * 1.4;
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(r, r * 0.4), depth);
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(-r * 0.4, r), depth);
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(-r, -r * 0.4), depth);
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(r * 0.4, -r), depth);
+    let inner = texel * 1.45;
+    for (var i = 0; i < 4; i++) {
+        sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + rot * taps[i] * inner, depth);
+    }
     if (g.resolve.w < 0.5) {
         return mix(1.0, sum / 6.0, coverage);
     }
-    // the wide ring reaches further across a sloping face, so it compares with more slack
-    let far_depth = depth - g.shade.y * 1.6;
-    let q = texel * 2.6;
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(q, -q * 0.3), far_depth);
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(q * 0.3, q), far_depth);
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(-q, q * 0.3), far_depth);
-    sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2<f32>(-q * 0.3, -q), far_depth);
+    let far_depth = depth - g.shade.y * 1.4;
+    let outer = texel * 2.8;
+    for (var i = 4; i < 8; i++) {
+        sum += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + rot * taps[i] * outer, far_depth);
+    }
     return mix(1.0, sum / 10.0, coverage);
 }
 
@@ -293,27 +392,29 @@ fn vnoise(p: vec2<f32>) -> f32 {
 }
 
 fn cloud_base() -> f32 {
-    return max(0.0, g.terrain.x) + 107.0;
+    return max(0.0, g.terrain.x) + 115.0;
 }
 
 fn cloud_thickness() -> f32 {
-    return 174.0;
+    return 210.0;
 }
 
 // Cover opens and closes gaps inside a deck at a fixed elevation. The wind
 // carries the entire form while height-dependent shear pulls the crowns ahead.
 fn cloud_drift() -> vec2<f32> {
-    return g.screen.w * vec2<f32>(1.4, 0.5) + g.weather_flow.xy;
+    return g.screen.w * vec2<f32>(1.55, 0.55) + g.weather_flow.xy;
 }
 
 fn cloud_field(xy: vec2<f32>, layer: f32) -> f32 {
-    let shear = clamp(g.wx.zw, vec2<f32>(-9.0), vec2<f32>(9.0)) * (3.0 + 3.0 * layer);
+    let shear = clamp(g.wx.zw, vec2<f32>(-9.0), vec2<f32>(9.0)) * (3.2 + 4.5 * layer);
     let p = xy - cloud_drift() - shear;
-    return vnoise(p * 0.0038) * 0.71 + vnoise(p * 0.0106 + vec2<f32>(8.7, 11.3)) * 0.29;
+    return vnoise(p * 0.0032) * 0.62
+        + vnoise(p * 0.0085 + vec2<f32>(8.7, 11.3)) * 0.26
+        + vnoise(p * 0.021 + vec2<f32>(19.1, 3.7)) * 0.12;
 }
 
 fn cloud_threshold() -> f32 {
-    return mix(0.95, 0.42, g.shade.w);
+    return mix(0.92, 0.38, g.shade.w);
 }
 
 fn cloud_density(point: vec3<f32>, detail: f32) -> f32 {
@@ -324,50 +425,80 @@ fn cloud_density(point: vec3<f32>, detail: f32) -> f32 {
     }
 
     let field = cloud_field(point.xy, layer);
-    // Wider gaps between the local storm cells preserve breaks in a heavy deck.
-    let threshold = cloud_threshold() + (1.0 - field) * (1.0 - field) * 0.21 * g.weather_flow.z;
-    if (field < threshold - 0.17) {
+    // Preserve dramatic breaks between storm cells and fair-weather cumulus towers.
+    let threshold = cloud_threshold() + (1.0 - field) * (1.0 - field) * 0.22 * g.weather_flow.z;
+    if (field < threshold - 0.19) {
         return 0.0;
     }
 
     let time = g.screen.w;
     let wind = clamp(g.wx.zw, vec2<f32>(-9.0), vec2<f32>(9.0));
-    let p = point.xy - cloud_drift() - wind * (3.0 + 4.0 * layer);
-    let billow_pos = vec3<f32>(p + height * vec2<f32>(0.48, -0.34),
-        height - time * 0.84 + 92.0);
-    let billow = textureSampleLevel(cloud_tex, cloud_sampler, billow_pos / 510.0, 0.0).r;
-    let ceiling = mix(0.52, 1.0, smoothstep(0.30, 0.76, billow * 0.63 + field * 0.43));
-    let vertical = smoothstep(0.0, 0.17, layer)
-        * (1.0 - smoothstep(ceiling - 0.32, ceiling, layer));
-    let base = field + (billow - 0.5) * 0.51;
-    var shape = base;
-    if (detail > 0.0 && base < threshold + 0.27) {
-        // Faster flow at this scale continually erodes and replaces the wisps
-        // on a growing billow. Neither octave changes its opacity with time.
-        let fine = billow_pos + time * vec3<f32>(1.9, -0.8, -0.43);
-        let folds = textureSampleLevel(cloud_tex, cloud_sampler, fine / 132.0, 0.0).rg;
-        let edge = 1.0 - smoothstep(threshold + 0.05, threshold + 0.27, base);
-        shape += ((folds.x - 0.5) * 0.17 - folds.y * 0.048) * edge * detail;
+    let p = point.xy - cloud_drift() - wind * (3.5 + 5.0 * layer);
+    let billow_pos = vec3<f32>(p + height * vec2<f32>(0.45, -0.32),
+        height * 0.92 - time * 0.95 + 92.0);
+    // R = Perlin-Worley base, G = low Worley, B = mid folds, A = wispy erosion.
+    let base_noise = textureSampleLevel(cloud_tex, cloud_sampler, billow_pos / 560.0, 0.0);
+    let anvil = smoothstep(0.26, 0.78, base_noise.r * 0.62 + field * 0.44);
+    let ceiling = mix(0.46, 1.0, anvil);
+    // Flat cumulus condensation base tapering into billowed cauliflower tops.
+    let bottom_fade = smoothstep(0.0, 0.13, layer);
+    let top_fade = 1.0 - smoothstep(ceiling - 0.36, ceiling, layer);
+    let vertical = bottom_fade * top_fade;
+
+    var shape = field + (base_noise.r - 0.5) * 0.54 + (base_noise.g - 0.5) * 0.14;
+    if (detail > 0.0 && shape < threshold + 0.32) {
+        let fine_pos = billow_pos + time * vec3<f32>(2.1, -0.9, -0.5);
+        let erosion = textureSampleLevel(cloud_tex, cloud_sampler, fine_pos / 155.0, 0.0);
+        let worley_fbm = erosion.g * 0.52 + erosion.b * 0.32 + erosion.a * 0.16;
+        // More billowing erosion near cloud edges and tops; denser interiors stay solid.
+        let edge_mask = 1.0 - smoothstep(threshold + 0.04, threshold + 0.30, shape);
+        let height_mod = mix(0.65, 1.25, layer);
+        shape -= (1.0 - worley_fbm) * 0.24 * edge_mask * height_mod * detail;
     }
-    let mass = smoothstep(threshold - 0.06, threshold + 0.19, shape);
-    // A thin fringe transmits light from town. The denser part of the same
-    // volume still has enough extinction to shade its interior.
-    let extinction = mass * mix(0.21, 1.0, mass);
-    return extinction * vertical * smoothstep(threshold - 0.17, threshold - 0.085, field);
+    let mass = smoothstep(threshold - 0.04, threshold + 0.14, shape);
+    let extinction = mass * mix(0.32, 1.35, mass);
+    return extinction * vertical * smoothstep(threshold - 0.17, threshold - 0.07, field);
 }
 
 fn cloud_sunlight(world: vec3<f32>) -> f32 {
-    if (g.shade.w <= 0.12 || g.sun.z <= 0.035 || g.look.z > 0.5) {
+    if (g.hdr_clouds.x < 0.5 || g.shade.w <= 0.10 || g.sun.z <= 0.035 || g.look.z > 0.5) {
         return 1.0;
     }
-    let level = cloud_base() + cloud_thickness() * 0.43;
-    // Keep the shadow tied to the cloud deck even when the game clock fast-forwards.
-    let field = cloud_field(world.xy, 0.43);
+    let level = cloud_base() + cloud_thickness() * 0.44;
+    // Project along the real sun direction so cloud shadows track the sun across the map.
+    let travel = max(0.0, level - world.z) / max(g.sun.z, 0.20);
+    let shadow_xy = world.xy + g.sun.xy * min(travel, 1200.0);
+    let field = cloud_field(shadow_xy, 0.44);
     let threshold = cloud_threshold();
-    let shadow = smoothstep(threshold - 0.08, threshold + 0.23, field);
-    let below = 1.0 - smoothstep(level - 10.0, level + 32.0, world.z);
-    let cover = smoothstep(0.12, 0.36, g.shade.w);
-    return 1.0 - shadow * below * cover * smoothstep(0.035, 0.21, g.sun.z) * 0.08;
+    let shadow = smoothstep(threshold - 0.09, threshold + 0.21, field);
+    let below = 1.0 - smoothstep(level - 12.0, level + 36.0, world.z);
+    let cover = smoothstep(0.10, 0.34, g.shade.w);
+    let sun_fade = smoothstep(0.035, 0.20, g.sun.z);
+    return 1.0 - shadow * below * cover * sun_fade * 0.26;
+}
+
+// High-altitude sunlit cirrus wisps across the sky dome (catches vivid sunset colour in HDR).
+fn cloud_cirrus(eye: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if (dir.z <= 0.03 || g.hdr_clouds.x < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let altitude = cloud_base() + 560.0;
+    let t = (altitude - eye.z) / dir.z;
+    if (t <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let hit = eye.xy + dir.xy * min(t, 18000.0);
+    let drift = g.screen.w * vec2<f32>(0.85, 0.30) + g.weather_flow.xy * 0.35;
+    let p = (hit - drift) * vec2<f32>(0.00028, 0.00062);
+    let warp = vec2<f32>(vnoise(p * 1.4 + vec2<f32>(4.2, 9.1)), vnoise(p * 1.8 - vec2<f32>(7.3, 2.5)));
+    let wisp = vnoise((p + warp * 0.65) * 2.2) * 0.62 + vnoise((p + warp * 0.35) * 5.7) * 0.38;
+    let mask = smoothstep(0.56, 0.84, wisp) * smoothstep(0.03, 0.22, dir.z) * (1.0 - smoothstep(0.55, 0.95, g.shade.w) * 0.8);
+    let day = smoothstep(-0.08, 0.25, g.sun.z);
+    let sunset = (1.0 - smoothstep(0.02, 0.38, g.sun.z)) * smoothstep(-0.06, 0.14, g.sun.z);
+    let toward = pow(max(0.0, dot(dir, g.sun.xyz)), 6.0);
+    let base_col = mix(vec3<f32>(0.03, 0.045, 0.085), vec3<f32>(0.92, 0.94, 0.98), day);
+    let warm_col = vec3<f32>(1.65, 0.68, 0.34) * sunset * (0.45 + 1.15 * toward);
+    return (base_col * 0.55 + warm_col) * mask * 0.62;
 }
 
 // Natural ground (grass, fields, sand, dirt, snow), not roads, pavements, markings or water.
@@ -569,17 +700,51 @@ fn wave_normal(w: vec2<f32>, px: f32, pond: bool) -> vec3<f32> {
 }
 
 fn sky_radiance(ray: vec3<f32>) -> vec3<f32> {
-    let horizon = 1.0 - clamp(ray.z, 0.0, 1.0);
-    let day = smoothstep(-0.1, 0.38, g.sun.z);
-    let sunset = (1.0 - smoothstep(0.03, 0.35, g.sun.z)) * day;
-    let toward_sun = pow(max(0.0, dot(ray, g.sun.xyz)), 9.0);
-    let blue = mix(vec3<f32>(0.29, 0.51, 0.73), vec3<f32>(0.63, 0.75, 0.83), horizon);
-    // The sky fill responds to humidity and cover without drawing another
-    // projected cloud sheet. Visible clouds come from the world-space volume.
-    let clear = mix(vec3<f32>(0.10, 0.16, 0.27), blue, day)
-        + vec3<f32>(0.32, 0.13, 0.04) * sunset * (0.3 + toward_sun);
-    let grey = mix(vec3<f32>(0.11, 0.15, 0.23), vec3<f32>(0.58, 0.66, 0.73), day);
-    return mix(clear, grey, g.shade.w * 0.60);
+    // Analytical Rayleigh + Mie sky scattering in linear HDR light.
+    let z = clamp(ray.z, -0.05, 1.0);
+    let horizon = pow(1.0 - clamp(z, 0.0, 1.0), 2.4);
+    let day = smoothstep(-0.10, 0.32, g.sun.z);
+    let twilight = smoothstep(-0.16, 0.08, g.sun.z) * (1.0 - smoothstep(0.08, 0.42, g.sun.z));
+    let cos_theta = dot(normalize(ray), g.sun.xyz);
+    let mie = hg_phase(cos_theta, 0.72) * 0.22 + pow(max(0.0, cos_theta), 10.0) * 0.18;
+
+    let zenith_day = vec3<f32>(0.045, 0.175, 0.56);
+    let horizon_day = vec3<f32>(0.34, 0.56, 0.84);
+    let rayleigh = mix(zenith_day, horizon_day, horizon);
+
+    let zenith_night = vec3<f32>(0.008, 0.017, 0.042);
+    let horizon_night = vec3<f32>(0.024, 0.038, 0.078);
+    // Warm downtown skyglow near the horizon on clear nights.
+    let night_glow = vec3<f32>(0.038, 0.024, 0.012) * horizon * clamp(g.look.w, 0.0, 1.0);
+    let night = mix(zenith_night, horizon_night, horizon) + night_glow;
+
+    let sunset_tint = vec3<f32>(1.15, 0.42, 0.11) * twilight * (0.28 + 1.15 * horizon)
+        * (0.35 + 1.2 * max(0.0, cos_theta) * max(0.0, cos_theta));
+    var clear = mix(night, rayleigh, day) + sunset_tint + vec3<f32>(1.0, 0.84, 0.62) * mie * day * (0.35 + 0.65 * horizon);
+
+    let overcast_sky = mix(
+        vec3<f32>(0.014, 0.022, 0.038),
+        mix(vec3<f32>(0.24, 0.30, 0.37), vec3<f32>(0.36, 0.42, 0.48), horizon),
+        day,
+    ) * (1.0 - 0.28 * g.weather_flow.z);
+    if (g.hdr_clouds.w < 0.5) {
+        let simple = mix(vec3<f32>(0.02, 0.04, 0.08), vec3<f32>(0.28, 0.44, 0.64), day);
+        return mix(simple, overcast_sky, g.shade.w * 0.65);
+    }
+    return mix(clear, overcast_sky, g.shade.w * 0.72);
+}
+
+fn starfield(dir: vec3<f32>) -> f32 {
+    if (dir.z <= 0.06) {
+        return 0.0;
+    }
+    let uv = dir.xy / (dir.z + 0.28) * 145.0;
+    let cell = vec2<i32>(floor(uv));
+    let f = fract(uv) - 0.5;
+    let rnd = hash2(cell);
+    let twinkle = 0.72 + 0.28 * sin(g.screen.w * (1.1 + rnd * 2.5) + rnd * 31.4);
+    let bright = step(0.991, rnd) * (1.0 - smoothstep(0.06, 0.24, length(f))) * twinkle;
+    return bright * smoothstep(0.06, 0.35, dir.z);
 }
 
 fn probe_face(origin: vec3<f32>, face: i32) -> vec4<f32> {
@@ -603,8 +768,11 @@ fn nearby_radiance(origin: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let x = probe_face(origin, select(1, 0, ray.x >= 0.0));
     let y = probe_face(origin, select(3, 2, ray.y >= 0.0));
     let z = probe_face(origin, select(5, 4, ray.z >= 0.0));
-    let local_tone = mix(g.tone.rgb, vec3<f32>(1.0), 0.18);
-    let reflected = x.rgb * (weight.x * x.a) + y.rgb * (weight.y * y.a) + z.rgb * (weight.z * z.a);
+    let local_tone = srgb_to_linear(mix(g.tone.rgb, vec3<f32>(1.0), 0.18));
+    let rx = srgb_to_linear(x.rgb) * (weight.x * x.a);
+    let ry = srgb_to_linear(y.rgb) * (weight.y * y.a);
+    let rz = srgb_to_linear(z.rgb) * (weight.z * z.a);
+    let reflected = rx + ry + rz;
     let coverage = dot(weight, vec3<f32>(x.a, y.a, z.a));
     return sky * (1.0 - coverage) + reflected * local_tone;
 }
@@ -620,7 +788,7 @@ fn water_colour(kind: i32, world: vec3<f32>, px: f32, normal: vec3<f32>) -> vec3
     let base = mix(deep, bottom, transmitted);
     let eye = normalize(g.eye.xyz - world);
     let ray = reflect(-eye, normal);
-    let sky = nearby_radiance(world, ray);
+    let sky = linear_to_srgb(clamp(nearby_radiance(world, ray), vec3<f32>(0.0), vec3<f32>(1.6)));
     let facing = max(0.0, dot(normal, eye));
     let fresnel = 0.055 + 0.945 * pow(1.0 - facing, 5.0);
     let half_ray = normalize(eye + g.sun.xyz);
@@ -1771,53 +1939,79 @@ fn fs_main(v: VOut) -> FOut {
         let detail = 1.0 - smoothstep(0.06, 0.23, footprint);
         col *= 1.0 + (grain - 0.5) * 0.22 * detail;
     }
-    let material_colour = col;
-    col = col * k;
+    let material_colour_srgb = col;
+    let material_lin = srgb_to_linear(material_colour_srgb);
+    var col_lin = srgb_to_linear(material_colour_srgb * k);
+    let view_dir = normalize(g.eye.xyz - v.world);
     if (!emissive && g.look.z < 0.5 && wkind == 0) {
-        // warm sun against cool sky: lit faces lean a little golden (more when the sun is
-        // low), shade is filled by the blue of the sky instead of only getting darker
+        // Warm sun against cool sky: lit faces lean golden (stronger at sunset/sunrise),
+        // shade is filled by cool Rayleigh sky hemisphere light instead of flat darkening.
         let sh = clamp((0.97 - k) * 2.6, 0.0, 1.0);
-        let low_sun = 1.0 - smoothstep(0.12, 0.62, g.sun.z);
-        let warm = mix(vec3<f32>(1.035, 1.0, 0.945), vec3<f32>(1.10, 0.985, 0.83), low_sun);
-        let cool = mix(vec3<f32>(0.84, 0.93, 1.13), vec3<f32>(0.80, 0.88, 1.20), low_sun);
+        let low_sun = 1.0 - smoothstep(0.10, 0.60, g.sun.z);
+        let warm = mix(vec3<f32>(1.08, 1.01, 0.91), vec3<f32>(1.28, 0.94, 0.62), low_sun);
+        let cool = mix(vec3<f32>(0.76, 0.90, 1.24), vec3<f32>(0.68, 0.82, 1.32), low_sun);
         let clear = 1.0 - g.shade.w;
         let dusk = clamp(g.look.w * 1.25, 0.0, 1.0);
-        let cool_night = mix(cool, vec3<f32>(0.95, 0.99, 1.04), 0.75 * dusk);
-        col = col * mix(vec3<f32>(1.0), mix(warm, cool_night, sh), clear);
+        let cool_night = mix(cool, vec3<f32>(0.90, 0.98, 1.12), 0.72 * dusk);
+        col_lin = col_lin * mix(vec3<f32>(1.0), mix(warm, cool_night, sh), clear);
     }
     if (!emissive) {
         let sun_visibility = cloud_sunlight(v.world);
-        // at night the whole picture is pulled towards neutral, so warm rooms and lamps carry
-        // the colour instead of a blue wash over every wall
         let night_k = clamp(g.look.w * 1.25, 0.0, 1.0);
-        let tone_lum = dot(g.tone.rgb, vec3<f32>(0.3, 0.59, 0.11));
-        col *= mix(g.tone.rgb, vec3<f32>(tone_lum), 0.72 * night_k) * sun_visibility;
+        // Keep night ambient tint gentle in linear space so street geometry reads cleanly under lamps.
+        let tone_lin = mix(srgb_to_linear(g.tone.rgb), g.tone.rgb * 0.58, night_k * 0.65);
+        let tone_lum = dot(tone_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+        col_lin *= mix(tone_lin, vec3<f32>(tone_lum), 0.55 * night_k) * sun_visibility;
         if (ground && g.local_lights.z > 0.01 && wkind == 0) {
-            // at night the ground is dark and the street lamps do the lighting
-            col *= mix(1.0, 0.58, clamp(g.local_lights.z, 0.0, 1.0));
+            col_lin *= mix(1.0, 0.68, clamp(g.local_lights.z, 0.0, 1.0));
         }
-        if (g.resolve.w > 0.5 && g.look.z < 0.5 && wkind == 0) {
-            var sky_fill = sky_radiance(normalize(n + vec3<f32>(0.0, 0.0, 0.25)));
-            sky_fill = mix(sky_fill, vec3<f32>(dot(sky_fill, vec3<f32>(0.3, 0.59, 0.11))), 0.5 * night_k);
-            let ambient = 0.12 + 0.17 * max(0.0, 1.0 - l);
-            col = mix(col, col * (0.80 + 0.39 * sky_fill), ambient);
+        // Subtle 3-term hemisphere ambient (sky zenith + horizon + warm ground bounce).
+        if (g.look.z < 0.5 && wkind == 0 && g.hdr_clouds.w > 0.5) {
+            let sky_hemi = sky_radiance(normalize(n + vec3<f32>(0.0, 0.0, 0.30)));
+            let ground_bounce = mix(vec3<f32>(0.10, 0.09, 0.075), vec3<f32>(0.28, 0.24, 0.19), 1.0 - night_k)
+                * clamp(1.0 - n.z, 0.0, 1.0) * 0.22;
+            let hemi_mix = mix(ground_bounce, sky_hemi * 0.45, 0.5 + 0.5 * n.z);
+            let ambient = (0.14 + 0.20 * max(0.0, 1.0 - l)) * select(0.55, 1.0, g.resolve.w > 0.5);
+            col_lin = mix(col_lin, col_lin * (0.72 + hemi_mix * 1.45), ambient);
         }
         if (g.lightning.z > 0.002) {
             let intensity = flash_at(v.world) * (0.35 + 0.65 * max(n.z, 0.0));
-            col = sqrt(col * col + material_colour * material_colour * intensity * vec3<f32>(0.56, 0.79, 1.0));
+            col_lin += material_lin * intensity * vec3<f32>(0.95, 1.45, 2.35);
+        }
+    }
+    let raw_colour = rc;
+    let wet_road = g.wx.y > 0.10 && (near(raw_colour, 108.0, 108.0, 120.0) || dress >= 2);
+    let glazing = glow_amount < 0.12 && n.z < 0.68 && !emissive
+        && (facade_glass > 0.45 || (finish == 0u
+            && raw_colour.b > raw_colour.r + 0.10 && raw_colour.g > raw_colour.r + 0.045));
+    // Microfacet GGX HDR specular highlights on water, wet asphalt, glass, and vehicle paint.
+    if (!emissive && g.look.z < 0.5 && g.sun.z > 0.04) {
+        let day_spec = smoothstep(0.04, 0.26, g.sun.z) * (1.0 - 0.85 * g.shade.w) * cloud_sunlight(v.world);
+        let low_sun = 1.0 - smoothstep(0.08, 0.50, g.sun.z);
+        let sun_spec_col = mix(vec3<f32>(1.65, 1.52, 1.32), vec3<f32>(2.4, 1.35, 0.68), low_sun);
+        if (wkind > 0) {
+            let spec = ggx_specular(n, view_dir, g.sun.xyz, 0.12, 0.04);
+            col_lin += sun_spec_col * spec * day_spec * 0.85;
+        } else if (wet_road) {
+            let spec = ggx_specular(n, view_dir, g.sun.xyz, 0.18, 0.045);
+            col_lin += sun_spec_col * spec * day_spec * g.wx.y * 0.55;
+        } else if (glazing || window_pane) {
+            let spec = ggx_specular(n, view_dir, g.sun.xyz, 0.14, 0.06);
+            col_lin += sun_spec_col * spec * day_spec * 0.52;
+        } else if (v.tint != 0u) {
+            let spec = ggx_specular(n, view_dir, g.sun.xyz, 0.26, 0.04);
+            col_lin += sun_spec_col * spec * day_spec * 0.28;
         }
     }
     if (g.local_lights.z > 0.01 && g.look.z < 0.5 && !emissive) {
         let incoming = night_illumination(v.world, n);
-        // Approximate direct light in linear space while the existing art palette
-        // remains in display space. Materials keep their colour in the lit area.
-        col = sqrt(col * col + material_colour * material_colour * incoming);
+        // True additive linear HDR illumination from streetlamps and headlights.
+        col_lin += material_lin * incoming * 1.15;
     }
     if (g.local_lights.z > 0.01 && g.look.z < 0.5 && !ground && n.z > 0.9 && v.world.z > 26.0
         && v.world.z - terrain_height(v.world.xy) > 34.0
         && hash2(vec2<i32>(floor(v.room_anchor.xy / 5.0))) < 0.55) {
-        // red aviation beacon on the roof of a tall tower, blinking slowly
-        // the lit spot grows with distance so it is always a few pixels across
+        // Red aviation beacon on tall tower roofs, driven above 1.0 linear so HDR bloom halos it.
         let d = length(v.world.xy - v.room_anchor.xy);
         let size = max(1.6, g.screen.z * v.dist * 5.0);
         let phase = fract(g.screen.w * 0.55);
@@ -1829,23 +2023,18 @@ fn fs_main(v: VOut) -> FOut {
         }
     }
     if (!emissive && g.look.z < 0.5) {
-        // by night the eye loses colour: unlit surfaces, autumn leaves most of all, go toward
-        // a cool grey so lit windows and lamps carry the picture
+        // Purkinje shift at night: dim unlit colours desaturate cool while lamps stay warm.
         let night = smoothstep(0.08, 0.6, 1.0 - g.tone.r);
-        let luma = dot(col, vec3<f32>(0.3, 0.59, 0.11));
-        col = mix(col, vec3<f32>(luma) * vec3<f32>(0.88, 0.96, 1.12), night * 0.6);
-        // roofs and other upward faces fall back at night: the streets and windows carry the light
-        col *= 1.0 - 0.32 * night * smoothstep(0.6, 0.95, n.z);
+        let luma = dot(col_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+        col_lin = mix(col_lin, vec3<f32>(luma) * vec3<f32>(0.80, 0.94, 1.24), night * 0.58);
+        col_lin *= 1.0 - 0.34 * night * smoothstep(0.6, 0.95, n.z);
     }
-    col = mix(col, glow, glow_amount) + glow * glow_amount * 0.33;
+    // Emissive lights, windows, lamps, and beacons exceed 1.0 in linear HDR so bloom halos them naturally.
+    let glow_lin = srgb_to_linear(glow) * select(2.2, 3.6, g.local_lights.z > 0.15);
+    col_lin = mix(col_lin, glow_lin, glow_amount) + glow_lin * glow_amount * 0.45;
     var o: FOut;
-    let raw_colour = rc;
-    let wet_road = g.wx.y > 0.10 && (near(raw_colour, 108.0, 108.0, 120.0) || dress >= 2);
-    let glazing = glow_amount < 0.12 && n.z < 0.68 && !emissive
-        && (facade_glass > 0.45 || (finish == 0u
-            && raw_colour.b > raw_colour.r + 0.10 && raw_colour.g > raw_colour.r + 0.045));
     let material = select(select(select(0u, 3u, glazing), 2u, wet_road), 1u, wkind > 0);
-    o.colour = vec4<f32>(col, 1.0);
+    o.colour = vec4<f32>(col_lin, 1.0);
     o.aux = vec4<u32>(bitcast<u32>(v.dist), (v.id & 0x00ffffffu) | packed_surface(n, material), 0u, 1u);
     return o;
 }
@@ -1872,6 +2061,8 @@ fn vs_full(@builtin(vertex_index) i: u32) -> EOut {
 @group(2) @binding(0) var fog_tex: texture_2d<f32>;
 @group(2) @binding(1) var previous_frame: texture_2d<f32>;
 @group(1) @binding(0) var current_frame: texture_2d<f32>;
+@group(1) @binding(1) var bloom_tex: texture_2d<f32>;
+@group(1) @binding(2) var bloom_sampler: sampler;
 
 const EXEMPT: u32 = 16777215u;
 
@@ -1992,7 +2183,7 @@ fn fs_precipitation(p: Precipitation) -> FOut {
         (1.0 - smoothstep(0.05, 1.0, p.uv.y));
     let colour = mix(vec3<f32>(0.65, 0.75, 0.86), vec3<f32>(0.88, 0.92, 0.98), p.snow);
     var out: FOut;
-    out.colour = vec4<f32>(colour * mix(g.tone.rgb, vec3<f32>(1.0), 0.43),
+    out.colour = vec4<f32>(srgb_to_linear(colour * mix(g.tone.rgb, vec3<f32>(1.0), 0.43)),
         p.opacity * mix(streak, flake, p.snow));
     out.aux = vec4<u32>(0u);
     return out;
@@ -2029,7 +2220,7 @@ fn low_fog(eye: vec3<f32>, dir: vec3<f32>, limit: f32, coarse: bool) -> vec2<f32
             let ceiling = 4.0 + (7.0 + 31.0 * pool) * billow * g.fog.w;
             // the top of the mist thins out gradually, so it never cuts a building in a flat sheet
             let rise = clamp(above / (ceiling * 1.9), 0.0, 1.0);
-            let layer = (1.0 - rise) * (1.0 - rise);
+            let layer = (1.0 - rise) * (1.0 - rise) * (1.0 - smoothstep(26.0, 31.5, above));
             // and it thins as the camera gets close (never to nothing: street level keeps its mist), so
             // what the player built is always in view
             let clear = mix(0.4, 1.0, smoothstep(70.0, 460.0, distance(point, eye)));
@@ -2065,6 +2256,10 @@ fn low_fog(eye: vec3<f32>, dir: vec3<f32>, limit: f32, coarse: bool) -> vec2<f32
 }
 
 fn cloud_volume(eye: vec3<f32>, dir: vec3<f32>, limit: f32, pixel: vec2<f32>, coarse: bool) -> vec2<f32> {
+    let tier = g.hdr_clouds.x;
+    if (tier < 0.5) {
+        return vec2<f32>(0.0);
+    }
     let base = cloud_base();
     let thickness = cloud_thickness();
     let top = base + thickness;
@@ -2074,32 +2269,38 @@ fn cloud_volume(eye: vec3<f32>, dir: vec3<f32>, limit: f32, pixel: vec2<f32>, co
         let a = (base - eye.z) / dir.z;
         let b = (top - eye.z) / dir.z;
         start = max(0.0, min(a, b));
-        end = min(end, min(max(a, b), start + 2550.0));
+        end = min(end, min(max(a, b), start + 2900.0));
     } else if (eye.z < base || eye.z > top) {
         return vec2<f32>(0.0);
     } else {
-        end = min(end, 2550.0);
+        end = min(end, 2900.0);
     }
     let span = end - start;
     if (span <= 0.0) {
         return vec2<f32>(0.0);
     }
-    let detailed = g.resolve.w > 0.5;
-    let nominal = select(26, 38, detailed);
-    let grazing = min(select(46, 56, detailed), i32(ceil(span / 17.0)));
-    let budget = select(max(nominal, grazing), 12, coarse);
+    let ultra = tier >= 2.5 || g.resolve.w > 0.5;
+    let standard_only = tier < 1.5;
+    let nominal = select(select(22, 36, ultra), 14, standard_only);
+    let grazing = min(select(select(34, 52, ultra), 20, standard_only), i32(ceil(span / 18.0)));
+    let budget = select(max(nominal, grazing), 10, coarse);
     let step_size = span / f32(budget);
-    let detail = select(1.0 - smoothstep(12.0, 30.0, step_size), 0.0, coarse);
-    // Stagger samples with a small per-pixel phase. Limiting the offset
-    // keeps the longer intervals from turning smooth shade into grain.
-    let phase = hash2(vec2<i32>(floor(pixel / g.resolve.z)));
-    let jitter_range = mix(0.29, 0.17, smoothstep(10.0, 22.0, step_size));
+    let detail = select(select(1.0 - smoothstep(14.0, 34.0, step_size), 0.35, standard_only), 0.0, coarse);
+    // Temporal interleaved gradient noise removes banding while keeping iOS step counts fast.
+    let temporal_shift = fract(g.screen.w * 0.618034) * 1.37;
+    let phase = ign(floor(pixel / g.resolve.z) + vec2<f32>(temporal_shift * 29.0, temporal_shift * 17.0));
+    let jitter_range = 0.95;
+
     var previous_distance = start;
     var previous = 0.0;
     var transmission = 1.0;
     var sunlight = 0.0;
-    let day = smoothstep(0.03, 0.37, g.sun.z);
-    let forward = pow(max(0.0, dot(dir, g.sun.xyz)), 4.0);
+    let day = smoothstep(0.02, 0.34, g.sun.z);
+    let cos_theta = dot(dir, g.sun.xyz);
+    // Dual-lobe Henyey-Greenstein: bright forward silver-lining + subtle backscatter.
+    let phase_fn = mix(hg_phase(cos_theta, -0.28), hg_phase(cos_theta, 0.72), 0.72) * 3.1;
+    let sun_steps = select(select(2, 4, ultra), 1, coarse || standard_only);
+
     for (var i = 0; i <= budget; i++) {
         let jitter = fract(phase + f32(i) * 0.618034);
         let distance = select(start + step_size * (f32(i) + 0.5 + (jitter - 0.5) * jitter_range), end, i == budget);
@@ -2113,25 +2314,34 @@ fn cloud_volume(eye: vec3<f32>, dir: vec3<f32>, limit: f32, pixel: vec2<f32>, co
         if (smooth_density < 0.003) {
             continue;
         }
-        let optical_depth = smooth_density * interval * 0.050 * smoothstep(12.0, 95.0, distance);
+        let optical_depth = smooth_density * interval * 0.048 * smoothstep(14.0, 100.0, distance);
         let scatter = transmission * (1.0 - exp(-optical_depth));
         transmission -= scatter;
         if (g.lightning.z > 0.002) {
-            sunlight += scatter * flash_at(light_point) * 1.9;
+            sunlight += scatter * flash_at(light_point) * 2.4;
         }
         if (day > 0.0) {
-            // One sample toward the sun combines with the local density to
-            // estimate extinction. The broad fill can reach a shadowed face.
-            let blocker = cloud_density(light_point + g.sun.xyz * 21.0, 0.0);
-            let direct = exp(-(blocker * 3.55 + smooth_density * 0.49));
-            let bounced = 0.13 + 0.19 * exp(-blocker * 0.84);
-            sunlight += scatter * (direct * (0.87 + forward * 0.33) + bounced) * day;
+            // Multi-octave Beer-Powder integration toward the sun for realistic bright crowns and dark bases.
+            var sun_od = smooth_density * 0.42;
+            var step_len = 16.0;
+            for (var s = 0; s < sun_steps; s++) {
+                let sp = light_point + g.sun.xyz * step_len;
+                sun_od += cloud_density(sp, 0.0) * step_len * 0.055;
+                step_len *= 2.05;
+            }
+            let powder = 1.0 - exp(-sun_od * 2.0);
+            let direct = exp(-sun_od) * (0.65 + 1.05 * powder) * phase_fn;
+            // Energy-conserving multi-scatter approximation keeps cumulus crowns crisp white and bases sculpted.
+            let multi = (exp(-sun_od * 0.36) * 0.45 + exp(-sun_od * 0.14) * 0.22);
+            let height_t = clamp((light_point.z - base) / thickness, 0.0, 1.0);
+            let ambient = mix(0.08, 0.28, height_t);
+            sunlight += scatter * (direct + multi + ambient) * day;
         }
         if (transmission < 0.004) {
             break;
         }
     }
-    return vec2<f32>(1.0 - transmission, sunlight) * smoothstep(0.12, 0.36, g.shade.w);
+    return vec2<f32>(1.0 - transmission, sunlight) * smoothstep(0.08, 0.30, g.shade.w);
 }
 
 fn atmosphere(pixel: vec2<f32>, depth: f32, coarse: bool) -> vec3<f32> {
@@ -2148,21 +2358,19 @@ fn atmosphere(pixel: vec2<f32>, depth: f32, coarse: bool) -> vec3<f32> {
     var cloud = vec2<f32>(0.0);
     // Leave the streets clear at inspection scale. Sky rays keep overhead clouds.
     let cloud_view = select(1.0, smoothstep(26.0, 72.0, g.eye.w), surface);
-    if (g.shade.w > 0.12 && cloud_view > 0.0) {
+    if (g.hdr_clouds.x > 0.5 && g.shade.w > 0.08 && cloud_view > 0.0) {
         cloud = cloud_volume(g.eye.xyz, dir, limit, pixel, coarse);
         if (surface && g.weather_flow.z > 0.02) {
-            // Preserve contrast across the playable map below heavy clouds.
             let distant = smoothstep(1350.0, 2600.0, limit);
             let thick = smoothstep(0.43, 0.91, g.shade.w);
             cloud *= 1.0 - thick * (0.18 + 0.33 * g.weather_flow.z) * (1.0 - distant);
         }
         cloud *= cloud_view;
         if (surface) {
-            // cloud over the ground right below the camera thins away, so the town is never hidden
             cloud *= mix(0.2, 1.0, smoothstep(260.0, 1150.0, limit));
         }
     }
-    return vec3<f32>(fog.x, fog.y * (1.0 - cloud.x) * 0.68 + cloud.y * 1.37, cloud.x);
+    return vec3<f32>(fog.x, fog.y * (1.0 - cloud.x) * 0.68 + cloud.y * 1.15, cloud.x);
 }
 
 @fragment
@@ -2480,7 +2688,7 @@ fn aerial_perspective(colour: vec3<f32>, p: vec2<i32>, depth: f32) -> vec3<f32> 
     let extinction = 0.00014 + 0.00027 * g.shade.w + 0.00039 * drift;
     let opacity = (1.0 - exp(-max(0.0, depth - 210.0) * extinction)) * 0.68;
     let sky = sky_radiance(vec3<f32>(ray.xy, abs(ray.z) * 0.3));
-    return mix(colour, sky * mix(g.tone.rgb, vec3<f32>(1.0), 0.27), opacity);
+    return mix(colour, sky * mix(srgb_to_linear(g.tone.rgb), vec3<f32>(1.0), 0.35), opacity);
 }
 
 // Whether the sun reaches a point in the air: the shadow map without any surface offset.
@@ -2530,32 +2738,45 @@ fn sun_shafts(colour: vec3<f32>, p: vec2<i32>, depth: f32) -> vec3<f32> {
     let sunlit = lit_air / max(weight, 0.001);
     let toward = max(0.0, dot(normalize(ray), g.sun.xyz));
     let amount = (1.0 - exp(-reach * 0.0042 * air)) * strength * (0.40 + 1.2 * toward * toward);
-    let beam = mix(vec3<f32>(1.0, 0.93, 0.80), vec3<f32>(1.0, 0.74, 0.46), low);
-    let dimmed = colour * (1.0 - 0.62 * amount * (1.0 - sunlit));
+    let beam = mix(vec3<f32>(1.25, 1.05, 0.78), vec3<f32>(1.85, 0.68, 0.24), low);
+    let dimmed = colour * (1.0 - 0.58 * amount * (1.0 - sunlit));
     // open, clear air glows only faintly: the light gathers where there is mist or where
     // something stands in the beam, so ordinary play is not veiled
     let presence = 0.22 + 0.78 * min(1.0, g.fog.w * 8.0 + (1.0 - sunlit) * 3.0);
-    return dimmed + beam * amount * sunlit * 0.42 * presence;
+    return dimmed + beam * amount * sunlit * 0.28 * presence;
 }
 
-// The sky where no land is drawn: a gradient to a pale horizon, the sun and its glow.
+// Physical Rayleigh + Mie sky dome in linear HDR, with sun disc, moon glow, stars, and high cirrus.
 fn sky_dome(p: vec2<i32>) -> vec3<f32> {
     let ray = normalize(ray_for_pixel(vec2<f32>(p) + 0.5));
-    let up = normalize(vec3<f32>(ray.xy, max(ray.z, 0.0) + 0.02));
+    let up = normalize(vec3<f32>(ray.xy, max(ray.z, 0.0) + 0.015));
     var sky = sky_radiance(up);
-    let day = smoothstep(-0.08, 0.3, g.sun.z) * (1.0 - smoothstep(0.05, 0.45, g.tone.w));
-    let low = (1.0 - smoothstep(0.05, 0.5, g.sun.z)) * day;
-    let toward = max(0.0, dot(up, g.sun.xyz));
-    let horizon = 1.0 - smoothstep(0.0, 0.30, max(ray.z, 0.0));
-    let haze = mix(vec3<f32>(0.12, 0.16, 0.26), vec3<f32>(0.72, 0.79, 0.84), day)
-        + vec3<f32>(0.23, 0.09, -0.03) * low * (0.24 + 0.76 * toward * toward);
-    sky = mix(sky, haze, horizon * 0.73);
-    let clear = 1.0 - 0.8 * g.shade.w;
-    let sun_disc = smoothstep(0.9993, 0.9997, max(0.0, dot(ray, g.sun.xyz)));
-    sky += mix(vec3<f32>(1.0, 0.95, 0.85), vec3<f32>(1.0, 0.62, 0.30), low)
-        * (pow(toward, 14.0) * 0.14 + pow(toward, 180.0) * 0.35 + sun_disc * 2.0)
-        * day * clear;
-    return sky * mix(g.tone.rgb, vec3<f32>(1.0), 0.4);
+    let day = smoothstep(-0.10, 0.28, g.sun.z) * (1.0 - smoothstep(0.06, 0.45, g.tone.w));
+    let low = (1.0 - smoothstep(0.04, 0.46, g.sun.z)) * day;
+    let toward = max(0.0, dot(ray, g.sun.xyz));
+    let clear = 1.0 - 0.85 * g.shade.w;
+    if (g.hdr_clouds.w > 0.5) {
+        let horizon = 1.0 - smoothstep(0.0, 0.26, max(ray.z, 0.0));
+        let horizon_haze = mix(vec3<f32>(0.025, 0.038, 0.072), vec3<f32>(0.48, 0.60, 0.72), day)
+            + vec3<f32>(0.85, 0.28, 0.05) * low * (0.3 + 0.9 * toward * toward);
+        sky = mix(sky, horizon_haze, horizon * 0.65);
+        // High-luminance HDR sun disc & Mie aureole (blooms smoothly through AgX).
+        let sun_disc = smoothstep(0.99935, 0.99972, toward);
+        let sun_col = mix(vec3<f32>(1.0, 0.93, 0.78), vec3<f32>(1.8, 0.58, 0.18), low);
+        sky += sun_col * (pow(toward, 12.0) * 0.20 + pow(toward, 180.0) * 0.85 + sun_disc * 6.5)
+            * day * clear;
+        // Moon glow & crisp deterministic stars on clear nights.
+        let night = smoothstep(0.18, 0.75, g.tone.w) * clear;
+        if (night > 0.01) {
+            let moon_dir = normalize(vec3<f32>(-g.sun.x, -g.sun.y, max(0.28, abs(g.sun.z))));
+            let moon_dot = max(0.0, dot(ray, moon_dir));
+            let moon_disc = smoothstep(0.9991, 0.9995, moon_dot);
+            sky += vec3<f32>(0.72, 0.82, 1.05) * (pow(moon_dot, 48.0) * 0.12 + moon_disc * 2.2) * night;
+            sky += vec3<f32>(0.88, 0.92, 1.0) * starfield(ray) * night * 1.1;
+        }
+        sky += cloud_cirrus(g.eye.xyz, ray);
+    }
+    return sky * mix(srgb_to_linear(g.tone.rgb), vec3<f32>(1.0), 0.52);
 }
 
 fn tilt_focus(colour: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
@@ -2610,8 +2831,8 @@ fn fs_edge(e: EOut) -> @location(0) vec4<f32> {
             // keeps edges crisp without a black cartoon outline. The line stays one pixel wide
             // and fades as a pixel covers more world, so far buildings do not turn into ink.
             let face = textureLoad(colour_tex, p, s).rgb;
-            let flat_ink = mix(g.ink.rgb, face, 0.28);
-            let own = face * vec3<f32>(0.52, 0.55, 0.62);
+            let flat_ink = mix(srgb_to_linear(g.ink.rgb), face, 0.14);
+            let own = face * vec3<f32>(0.22, 0.25, 0.32);
             let strength = 1.0 - 0.8 * smoothstep(0.35, 1.45, px);
             acc = acc + mix(face, mix(flat_ink, own, g.lightning.w), strength);
         } else {
@@ -2655,66 +2876,109 @@ fn fs_edge(e: EOut) -> @location(0) vec4<f32> {
             col = mix(col, sky_dome(p), haze);
         }
     }
-    if (g.look.z < 0.5 && g.resolve.w > 0.5) {
+    if (g.look.z < 0.5 && g.resolve.w > 0.5 && g.hdr_clouds.w > 0.5) {
         col = sun_shafts(col, p, centre.x);
     }
     if (g.look.z < 0.5 && g.weather_flow.w > 0.5) {
         col = tilt_focus(col, p);
     }
     var volume_opacity = 0.0;
-    if (g.look.z < 0.5 && (g.fog.w > 0.005 || g.shade.w > 0.12)) {
+    if (g.look.z < 0.5 && (g.fog.w > 0.005 || (g.shade.w > 0.08 && g.hdr_clouds.x > 0.5))) {
         let volume = atmosphere_at(vec2<f32>(p) + 0.5, centre.x);
         volume_opacity = max(volume.r, volume.b);
-        let sun_height = smoothstep(0.04, 0.58, g.sun.z);
-        let sun_glow = mix(vec3<f32>(0.64, 0.43, 0.30), vec3<f32>(0.47, 0.51, 0.55), sun_height);
-        col = mix(col, g.fog.rgb * 0.82, volume.r);
-        let daylight = smoothstep(0.02, 0.37, g.sun.z);
-        let ambient = mix(vec3<f32>(0.14, 0.21, 0.32), vec3<f32>(0.47, 0.53, 0.63), daylight)
-            * (1.0 - 0.16 * g.weather_flow.z);
-        col = mix(col, ambient, volume.b) + sun_glow * volume.g;
+        let sun_height = smoothstep(0.03, 0.52, g.sun.z);
+        let sun_glow = mix(vec3<f32>(1.95, 0.80, 0.36), vec3<f32>(1.28, 1.25, 1.22), sun_height);
+        col = mix(col, srgb_to_linear(g.fog.rgb) * 0.95, volume.r);
+        let daylight = smoothstep(0.02, 0.35, g.sun.z);
+        let ambient = mix(vec3<f32>(0.035, 0.06, 0.12), vec3<f32>(0.22, 0.29, 0.42), daylight)
+            * (1.0 - 0.24 * g.weather_flow.z);
+        col = mix(col, ambient, volume.b) + sun_glow * volume.g * 0.72;
     }
     if (g.lightning.z > 0.035 && g.look.z < 0.5) {
-        col += vec3<f32>(0.75, 0.88, 1.0) * lightning_bolt(p, centre.x) * 2.5;
+        col += vec3<f32>(1.15, 1.55, 2.45) * lightning_bolt(p, centre.x) * 3.0;
     }
     return vec4<f32>(temporal_colour(col, p, centre.x, volume_opacity), min(65000.0, centre.x));
 }
 
-fn bright_pass(p: vec2<i32>) -> vec3<f32> {
-    let c = textureLoad(current_frame, p, 0).rgb;
-    let peak = max(c.r, max(c.g, c.b));
-    return c * smoothstep(0.91, 1.17, peak) * min(0.63, max(0.0, peak - 0.84));
+// ---- Multi-mip dual-Kawase HDR bloom ----
+
+fn bloom_threshold(c: vec3<f32>) -> vec3<f32> {
+    let clamped = min(c, vec3<f32>(12.0));
+    let br = max(clamped.r, max(clamped.g, clamped.b));
+    let knee = 0.25;
+    let threshold = 1.45;
+    let soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+    let soft_term = (soft * soft) / (4.0 * knee + 0.0001);
+    let contrib = max(soft_term, br - threshold) / max(br, 0.0001);
+    return clamped * max(0.0, contrib);
+}
+
+@fragment
+fn fs_bloom_prefilter(e: EOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(max(textureDimensions(current_frame), vec2<u32>(1u)));
+    let half_px = 0.5 / dims;
+    let src_uv = e.clip.xy * 2.0 / dims;
+    let a = textureSampleLevel(current_frame, bloom_sampler, src_uv + vec2<f32>(-half_px.x, -half_px.y), 0.0).rgb;
+    let b = textureSampleLevel(current_frame, bloom_sampler, src_uv + vec2<f32>(half_px.x, -half_px.y), 0.0).rgb;
+    let c = textureSampleLevel(current_frame, bloom_sampler, src_uv + vec2<f32>(-half_px.x, half_px.y), 0.0).rgb;
+    let d = textureSampleLevel(current_frame, bloom_sampler, src_uv + vec2<f32>(half_px.x, half_px.y), 0.0).rgb;
+    return vec4<f32>(bloom_threshold((a + b + c + d) * 0.25), 1.0);
+}
+
+@fragment
+fn fs_bloom_down(e: EOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(max(textureDimensions(current_frame), vec2<u32>(1u)));
+    let uv = e.clip.xy * 2.0 / dims;
+    let o = 1.0 / dims;
+    var s = textureSampleLevel(current_frame, bloom_sampler, uv, 0.0).rgb * 4.0;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(-o.x, -o.y), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(o.x, -o.y), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(-o.x, o.y), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(o.x, o.y), 0.0).rgb;
+    return vec4<f32>(s * 0.125, 1.0);
+}
+
+@fragment
+fn fs_bloom_up(e: EOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(max(textureDimensions(current_frame), vec2<u32>(1u)));
+    let uv = e.clip.xy * 0.5 / dims;
+    let o = 1.0 / dims;
+    var s = vec3<f32>(0.0);
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(-o.x * 2.0, 0.0), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(o.x * 2.0, 0.0), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(0.0, -o.y * 2.0), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(0.0, o.y * 2.0), 0.0).rgb;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(-o.x, -o.y), 0.0).rgb * 2.0;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(o.x, -o.y), 0.0).rgb * 2.0;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(-o.x, o.y), 0.0).rgb * 2.0;
+    s += textureSampleLevel(current_frame, bloom_sampler, uv + vec2<f32>(o.x, o.y), 0.0).rgb * 2.0;
+    return vec4<f32>(s / 12.0, 1.0);
 }
 
 @fragment
 fn fs_present(e: EOut) -> @location(0) vec4<f32> {
     let bounds = vec2<i32>(g.screen.xy) - vec2<i32>(1);
+    let uv = e.clip.xy * g.resolve.xy / g.screen.xy;
     let p = min(vec2<i32>(e.clip.xy * g.resolve.xy), bounds);
     var col = textureLoad(current_frame, p, 0).rgb;
     if (any(g.resolve.xy < vec2<f32>(1.0))) {
-        let uv = e.clip.xy * g.resolve.xy / g.screen.xy;
-        col = textureSampleLevel(current_frame, terrain_sampler, uv, 0.0).rgb;
+        col = textureSampleLevel(current_frame, bloom_sampler, uv, 0.0).rgb;
     }
-    if (g.temporal.y > 0.010) {
-        let glow = array<vec2<i32>, 8>(vec2<i32>(-2, 0), vec2<i32>(2, 0), vec2<i32>(0, -2), vec2<i32>(0, 2),
-            vec2<i32>(-4, -3), vec2<i32>(4, -3), vec2<i32>(-4, 3), vec2<i32>(4, 3));
-        var scatter = vec3<f32>(0.0);
-        for (var i = 0; i < 8; i++) {
-            let q = clamp(p + glow[i], vec2<i32>(0), bounds);
-            scatter += bright_pass(q) * select(0.13, 0.055, i < 4);
-        }
-        col += scatter * g.temporal.y * 0.53;
+    if (g.look.z > 0.5) {
+        return vec4<f32>(col, 1.0);
+    }
+    if (g.hdr_clouds.y > 0.001) {
+        let bloom = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
+        col += bloom * g.hdr_clouds.y * 0.42;
     }
     col *= g.temporal.z;
+    if (g.hdr_clouds.z >= 0.5) {
+        return vec4<f32>(agx_hdr_edr(col), 1.0);
+    }
     if (g.temporal.w > 0.5) {
-        // the grade: a gentle S curve for depth and a little more colour in the midtones
-        let c = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
-        col += (c * c * (3.0 - 2.0 * c) - c) * 0.30;
-        let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
-        col = max(vec3<f32>(0.0), mix(vec3<f32>(luma), col, 1.09));
-        let peak = max(col.r, max(col.g, col.b));
-        let shoulder = max(0.0, peak - 0.83);
-        let compressed = min(peak, 0.83) + shoulder / (1.0 + shoulder * 5.2);
-        col *= compressed / max(0.0001, peak);
+        col = linear_to_srgb(agx_tonemap(col));
+    } else {
+        col = linear_to_srgb(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)));
     }
     return vec4<f32>(col, 1.0);
 }

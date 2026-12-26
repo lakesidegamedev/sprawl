@@ -3,7 +3,7 @@
 #![allow(deprecated)]
 
 use crate::cam::CamCtl;
-use crate::graphics::{Display, Graphics, Quality, Resolution, ShadowQuality};
+use crate::graphics::{CloudQuality, Display, Graphics, Quality, Resolution, ShadowQuality};
 use crate::theme::{self, ACCENT, BAD, INK, TEXT, heading, ui_font};
 use crate::world::LiveScene;
 use egui::{Align2, Color32, Pos2, RichText, Stroke, vec2};
@@ -1222,6 +1222,32 @@ impl State {
                     ui.selectable_value(&mut g.shadows, q, text);
                 }
             });
+            gfx_head(
+                ui,
+                "Volumetric clouds",
+                "Multi-layered 3D clouds with Beer-Powder lighting, silver linings, cirrus wisps, and moving ground shadows.",
+                "Moderate cost at Ultra",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for c in CloudQuality::ALL {
+                    let text = RichText::new(c.name()).font(ui_font(16.0));
+                    ui.selectable_value(&mut g.clouds, c, text);
+                }
+            });
+            gfx_head(
+                ui,
+                "HDR bloom",
+                "Soft multi-stage glow around sunlit glints, lamps, windows, beacons, and lightning.",
+                "Small cost",
+            );
+            ui.checkbox(&mut g.bloom, "On");
+            gfx_head(
+                ui,
+                "Atmospheric lighting",
+                "Physical sky scattering, golden-hour glow, stars, moonlit sky, bounce fill, and sun shafts.",
+                "Small cost",
+            );
+            ui.checkbox(&mut g.atmospheric_lighting, "On");
             gfx_head(
                 ui,
                 "Ambient shading",
